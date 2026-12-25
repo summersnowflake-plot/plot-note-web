@@ -875,18 +875,33 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
 .md-body h1 { font-size: 24px; line-height: 1.35; margin: 18px 0 10px; }
 .md-body h2 { font-size: 20px; line-height: 1.4; margin: 16px 0 8px; }
 .md-body h3 { font-size: 17px; line-height: 1.45; margin: 14px 0 6px; }
-.md-body ul { margin: 0 0 12px; padding-left: 22px; }
+.md-body ul, .md-body ol { margin: 0 0 12px; padding-left: 24px; }
 .md-body li { margin: 2px 0; }
+.md-body li > p { margin: 0 0 4px; }
+.md-body li > ul, .md-body li > ol { margin-bottom: 4px; }
 .md-body blockquote {
   margin: 0 0 12px; padding: 4px 0 4px 14px;
   border-left: 3px solid var(--border); color: var(--muted);
 }
+.md-body blockquote > :last-child { margin-bottom: 0; }
+.md-body em { opacity: 0.78; }
 .md-body code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 0.92em; background: var(--surface-variant);
   border-radius: 5px; padding: 1px 5px;
 }
-.md-body a { color: var(--primary); text-decoration: underline; }
+.md-body pre {
+  margin: 0 0 12px; padding: 12px 14px; overflow-x: auto;
+  background: var(--surface-variant); border: 1px solid var(--border);
+  border-radius: 10px; font-size: 13.5px; line-height: 1.6;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.md-body pre code {
+  background: transparent; border-radius: 0; padding: 0; font-size: inherit;
+}
+.md-body hr {
+  border: none; border-top: 1px solid var(--border); margin: 16px 0;
+}
 .md-empty { margin: 0; color: var(--muted); font-size: 14px; }
 
 /* ---------- 書式設定メニュー ---------- */

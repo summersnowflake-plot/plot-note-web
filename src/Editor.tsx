@@ -66,6 +66,11 @@ import {
   IconTrash,
 } from './icons';
 import { registerBackHandler } from './back';
+import {
+  parseMarkdown,
+  type MdBlock,
+  type MdInline,
+} from './markdown';
 
 const CATEGORY_META: Record<string, { color: string; title: string }> = {
   PLOT: { color: '#5B56C6', title: 'プロット' },
@@ -1754,138 +1759,76 @@ function IntroTextArea({
 }
 
 
-/** インラインMarkdown描画（自前実装。Reactのテキストノードとして出すためHTMLは自動エスケープされる） */
-function renderInlineMarkdown(text: string, keyPrefix: string): ReactNode[] {
-  const nodes: ReactNode[] = [];
-  const pattern =
-    /(`[^`\n]+`)|\[([^\]\n]+)\]\(([^)\s]+)\)|\*\*\*([^\n]+?)\*\*\*|\*\*([^\n]+?)\*\*|~~([^\n]+?)~~|\*([^*\n]+)\*/;
-  let rest = text;
-  let k = 0;
-  while (rest.length > 0) {
-    const m = pattern.exec(rest);
-    if (!m) {
-      nodes.push(rest);
-      break;
+/** Markdown AST の描画（zeta仕様・CommonMark準拠のパーサは markdown.ts） */
+function renderMdInline(nodes: MdInline[], keyPrefix: string): ReactNode[] {
+  return nodes.map((node, idx) => {
+    const key = `${keyPrefix}-${idx}`;
+    switch (node.type) {
+      case 'text':
+        return node.text;
+      case 'break':
+        return <br key={key} />;
+      case 'code':
+        return <code key={key}>{node.text}</code>;
+      case 'strong':
+        return <strong key={key}>{renderMdInline(node.children, key)}</strong>;
+      case 'em':
+        return <em key={key}>{renderMdInline(node.children, key)}</em>;
+      case 'strike':
+        return <s key={key}>{renderMdInline(node.children, key)}</s>;
     }
-    if (m.index > 0) nodes.push(rest.slice(0, m.index));
-    const key = `${keyPrefix}-${k++}`;
-    if (m[1] !== undefined) {
-      nodes.push(<code key={key}>{m[1].slice(1, -1)}</code>);
-    } else if (m[2] !== undefined) {
-      const url = m[3].trim();
-      if (/^https?:\/\//i.test(url)) {
-        nodes.push(
-          <a key={key} href={url} target="_blank" rel="noopener noreferrer">
-            {renderInlineMarkdown(m[2], key)}
-          </a>,
-        );
-      } else {
-        // http/https 以外のURLはリンク化せず原文のまま表示する
-        nodes.push(m[0]);
-      }
-    } else if (m[4] !== undefined) {
-      nodes.push(
-        <strong key={key}>
-          <em>{renderInlineMarkdown(m[4], key)}</em>
-        </strong>,
-      );
-    } else if (m[5] !== undefined) {
-      nodes.push(<strong key={key}>{renderInlineMarkdown(m[5], key)}</strong>);
-    } else if (m[6] !== undefined) {
-      nodes.push(<s key={key}>{renderInlineMarkdown(m[6], key)}</s>);
-    } else if (m[7] !== undefined) {
-      nodes.push(<em key={key}>{renderInlineMarkdown(m[7], key)}</em>);
-    }
-    rest = rest.slice(m.index + m[0].length);
-  }
-  return nodes;
+  });
 }
 
-/** ブロックMarkdown描画（見出し・箇条書き・引用・段落） */
-function renderMarkdownBlocks(text: string, keyPrefix: string): ReactNode[] {
-  const lines = text.replace(/\r\n?/g, '\n').split('\n');
-  const blocks: ReactNode[] = [];
-  let i = 0;
-  let k = 0;
-  const isBlockStart = (line: string) =>
-    /^#{1,3}\s+/.test(line) || /^-\s+/.test(line) || /^>\s?/.test(line);
-  while (i < lines.length) {
-    const line = lines[i];
-    if (line.trim() === '') {
-      i += 1;
-      continue;
-    }
-    const key = `${keyPrefix}-b${k++}`;
-    const heading = /^(#{1,3})\s+(.*)$/.exec(line);
-    if (heading) {
-      const level = heading[1].length;
-      const content = renderInlineMarkdown(heading[2], key);
-      blocks.push(
-        level === 1 ? (
+function renderMdBlocks(blocks: MdBlock[], keyPrefix: string): ReactNode[] {
+  return blocks.map((block, idx) => {
+    const key = `${keyPrefix}-${idx}`;
+    switch (block.type) {
+      case 'heading': {
+        const content = renderMdInline(block.children, key);
+        return block.level === 1 ? (
           <h1 key={key}>{content}</h1>
-        ) : level === 2 ? (
+        ) : block.level === 2 ? (
           <h2 key={key}>{content}</h2>
         ) : (
           <h3 key={key}>{content}</h3>
-        ),
-      );
-      i += 1;
-      continue;
-    }
-    if (/^-\s+/.test(line)) {
-      const items: string[] = [];
-      while (i < lines.length && /^-\s+/.test(lines[i])) {
-        items.push(lines[i].replace(/^-\s+/, ''));
-        i += 1;
+        );
       }
-      blocks.push(
-        <ul key={key}>
-          {items.map((item, idx) => (
-            <li key={idx}>{renderInlineMarkdown(item, `${key}-${idx}`)}</li>
-          ))}
-        </ul>,
-      );
-      continue;
-    }
-    if (/^>\s?/.test(line)) {
-      const quoted: string[] = [];
-      while (i < lines.length && /^>\s?/.test(lines[i])) {
-        quoted.push(lines[i].replace(/^>\s?/, ''));
-        i += 1;
+      case 'paragraph':
+        return <p key={key}>{renderMdInline(block.children, key)}</p>;
+      case 'quote':
+        return (
+          <blockquote key={key}>
+            {renderMdBlocks(block.children, key)}
+          </blockquote>
+        );
+      case 'list': {
+        const items = block.items.map((item, itemIdx) => (
+          <li key={itemIdx}>{renderMdBlocks(item, `${key}-${itemIdx}`)}</li>
+        ));
+        return block.ordered ? (
+          <ol key={key} start={block.start}>
+            {items}
+          </ol>
+        ) : (
+          <ul key={key}>{items}</ul>
+        );
       }
-      blocks.push(
-        <blockquote key={key}>
-          {renderMarkdownBlocks(quoted.join('\n'), key)}
-        </blockquote>,
-      );
-      continue;
+      case 'codeBlock':
+        return (
+          <pre key={key}>
+            <code>{block.text}</code>
+          </pre>
+        );
+      case 'hr':
+        return <hr key={key} />;
     }
-    const para: string[] = [];
-    while (
-      i < lines.length &&
-      lines[i].trim() !== '' &&
-      !isBlockStart(lines[i])
-    ) {
-      para.push(lines[i]);
-      i += 1;
-    }
-    blocks.push(
-      <p key={key}>
-        {para.map((l, idx) => (
-          <span key={idx}>
-            {idx > 0 && <br />}
-            {renderInlineMarkdown(l, `${key}-${idx}`)}
-          </span>
-        ))}
-      </p>,
-    );
-  }
-  return blocks;
+  });
 }
 
 function MarkdownView({ text }: { text: string }) {
   if (!text.trim()) return <p className="md-empty">（未入力）</p>;
-  return <div className="md-body">{renderMarkdownBlocks(text, 'md')}</div>;
+  return <div className="md-body">{renderMdBlocks(parseMarkdown(text), 'md')}</div>;
 }
 
 /** 紹介文プレビュー（全画面・表示確認用。編集不可） */
@@ -2283,6 +2226,38 @@ export default function Editor({
   const formatTargetRef = useRef<FormatTarget | null>(null);
   const [formatBarVisible, setFormatBarVisible] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
+  const previewOpeningRef = useRef(false);
+  // プレビューを開く前にIME未確定文字を確定させ、フォーカスを外して
+  // キーボードを閉じる（開いたまま入力が反映されるのを防ぐ）。
+  // 確定した文字は setValue で draft へ反映してからプレビューを開く。
+  const openPreview = async () => {
+    if (previewOpeningRef.current) return;
+    previewOpeningRef.current = true;
+    try {
+      const target = formatTargetRef.current;
+      const active = document.activeElement;
+      const el =
+        target?.el ??
+        (active instanceof HTMLTextAreaElement ? active : null);
+      if (el) {
+        const committed = await commitComposition(el);
+        if (target && target.el === el && committed.value !== el.value) {
+          target.setValue(committed.value);
+        } else if (target && target.el === el && committed.wasComposing) {
+          target.setValue(committed.value);
+        }
+        el.blur();
+      }
+      setFormatBarVisible(false);
+      // 確定文字の draft 反映（再描画）を待ってから開く
+      await new Promise<void>((resolve) => {
+        requestAnimationFrame(() => window.setTimeout(resolve, 0));
+      });
+      setPreviewOpen(true);
+    } finally {
+      previewOpeningRef.current = false;
+    }
+  };
   const [situationEdit, setSituationEdit] = useState<{
     index: number | null;
     example: SituationExample;
@@ -3314,7 +3289,7 @@ export default function Editor({
                 type="button"
                 className="preview-float-button"
                 onMouseDown={(e) => e.preventDefault()}
-                onClick={() => setPreviewOpen(true)}
+                onClick={() => void openPreview()}
               >
                 プレビュー
               </button>
