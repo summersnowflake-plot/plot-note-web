@@ -1753,6 +1753,182 @@ function IntroTextArea({
   );
 }
 
+
+/** インラインMarkdown描画（自前実装。Reactのテキストノードとして出すためHTMLは自動エスケープされる） */
+function renderInlineMarkdown(text: string, keyPrefix: string): ReactNode[] {
+  const nodes: ReactNode[] = [];
+  const pattern =
+    /(`[^`\n]+`)|\[([^\]\n]+)\]\(([^)\s]+)\)|\*\*\*([^\n]+?)\*\*\*|\*\*([^\n]+?)\*\*|~~([^\n]+?)~~|\*([^*\n]+)\*/;
+  let rest = text;
+  let k = 0;
+  while (rest.length > 0) {
+    const m = pattern.exec(rest);
+    if (!m) {
+      nodes.push(rest);
+      break;
+    }
+    if (m.index > 0) nodes.push(rest.slice(0, m.index));
+    const key = `${keyPrefix}-${k++}`;
+    if (m[1] !== undefined) {
+      nodes.push(<code key={key}>{m[1].slice(1, -1)}</code>);
+    } else if (m[2] !== undefined) {
+      const url = m[3].trim();
+      if (/^https?:\/\//i.test(url)) {
+        nodes.push(
+          <a key={key} href={url} target="_blank" rel="noopener noreferrer">
+            {renderInlineMarkdown(m[2], key)}
+          </a>,
+        );
+      } else {
+        // http/https 以外のURLはリンク化せず原文のまま表示する
+        nodes.push(m[0]);
+      }
+    } else if (m[4] !== undefined) {
+      nodes.push(
+        <strong key={key}>
+          <em>{renderInlineMarkdown(m[4], key)}</em>
+        </strong>,
+      );
+    } else if (m[5] !== undefined) {
+      nodes.push(<strong key={key}>{renderInlineMarkdown(m[5], key)}</strong>);
+    } else if (m[6] !== undefined) {
+      nodes.push(<s key={key}>{renderInlineMarkdown(m[6], key)}</s>);
+    } else if (m[7] !== undefined) {
+      nodes.push(<em key={key}>{renderInlineMarkdown(m[7], key)}</em>);
+    }
+    rest = rest.slice(m.index + m[0].length);
+  }
+  return nodes;
+}
+
+/** ブロックMarkdown描画（見出し・箇条書き・引用・段落） */
+function renderMarkdownBlocks(text: string, keyPrefix: string): ReactNode[] {
+  const lines = text.replace(/\r\n?/g, '\n').split('\n');
+  const blocks: ReactNode[] = [];
+  let i = 0;
+  let k = 0;
+  const isBlockStart = (line: string) =>
+    /^#{1,3}\s+/.test(line) || /^-\s+/.test(line) || /^>\s?/.test(line);
+  while (i < lines.length) {
+    const line = lines[i];
+    if (line.trim() === '') {
+      i += 1;
+      continue;
+    }
+    const key = `${keyPrefix}-b${k++}`;
+    const heading = /^(#{1,3})\s+(.*)$/.exec(line);
+    if (heading) {
+      const level = heading[1].length;
+      const content = renderInlineMarkdown(heading[2], key);
+      blocks.push(
+        level === 1 ? (
+          <h1 key={key}>{content}</h1>
+        ) : level === 2 ? (
+          <h2 key={key}>{content}</h2>
+        ) : (
+          <h3 key={key}>{content}</h3>
+        ),
+      );
+      i += 1;
+      continue;
+    }
+    if (/^-\s+/.test(line)) {
+      const items: string[] = [];
+      while (i < lines.length && /^-\s+/.test(lines[i])) {
+        items.push(lines[i].replace(/^-\s+/, ''));
+        i += 1;
+      }
+      blocks.push(
+        <ul key={key}>
+          {items.map((item, idx) => (
+            <li key={idx}>{renderInlineMarkdown(item, `${key}-${idx}`)}</li>
+          ))}
+        </ul>,
+      );
+      continue;
+    }
+    if (/^>\s?/.test(line)) {
+      const quoted: string[] = [];
+      while (i < lines.length && /^>\s?/.test(lines[i])) {
+        quoted.push(lines[i].replace(/^>\s?/, ''));
+        i += 1;
+      }
+      blocks.push(
+        <blockquote key={key}>
+          {renderMarkdownBlocks(quoted.join('\n'), key)}
+        </blockquote>,
+      );
+      continue;
+    }
+    const para: string[] = [];
+    while (
+      i < lines.length &&
+      lines[i].trim() !== '' &&
+      !isBlockStart(lines[i])
+    ) {
+      para.push(lines[i]);
+      i += 1;
+    }
+    blocks.push(
+      <p key={key}>
+        {para.map((l, idx) => (
+          <span key={idx}>
+            {idx > 0 && <br />}
+            {renderInlineMarkdown(l, `${key}-${idx}`)}
+          </span>
+        ))}
+      </p>,
+    );
+  }
+  return blocks;
+}
+
+function MarkdownView({ text }: { text: string }) {
+  if (!text.trim()) return <p className="md-empty">（未入力）</p>;
+  return <div className="md-body">{renderMarkdownBlocks(text, 'md')}</div>;
+}
+
+/** 紹介文プレビュー（全画面・表示確認用。編集不可） */
+function PublicIntroPreview({
+  intro,
+  characters,
+  onClose,
+}: {
+  intro: string;
+  characters: { id: string; name: string; publicIntro: string }[];
+  onClose: () => void;
+}) {
+  return (
+    <div className="intro-preview" role="dialog" aria-modal="true" aria-label="紹介文プレビュー">
+      <div className="intro-preview-head">
+        <strong>プレビュー</strong>
+        <button
+          type="button"
+          className="icon-button"
+          aria-label="プレビューを閉じる"
+          onClick={onClose}
+        >
+          <IconClose size={22} />
+        </button>
+      </div>
+      <div className="intro-preview-body">
+        <section className="intro-preview-frame">
+          <h2 className="intro-preview-frame-title">紹介文</h2>
+          <MarkdownView text={intro} />
+        </section>
+        {characters.map((ch, idx) => (
+          <section className="intro-preview-frame" key={ch.id}>
+            <h2 className="intro-preview-frame-title">
+              {ch.name.trim() || `キャラ${idx + 1}`}
+            </h2>
+            <MarkdownView text={ch.publicIntro} />
+          </section>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 /** 画面最下部の書式設定メニュー（横スクロール、キーボード追従） */
 function FormatBar({
   targetRef,
@@ -2106,6 +2282,7 @@ export default function Editor({
   >({});
   const formatTargetRef = useRef<FormatTarget | null>(null);
   const [formatBarVisible, setFormatBarVisible] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
   const [situationEdit, setSituationEdit] = useState<{
     index: number | null;
     example: SituationExample;
@@ -2572,6 +2749,7 @@ export default function Editor({
   // ブラウザの戻る操作: ダイアログ・サブ画面が開いていればまずそれを閉じる
   const backHandlerRef = useRef<() => boolean>(() => false);
   backHandlerRef.current = () => {
+    if (previewOpen) { setPreviewOpen(false); return true; }
     if (loreReorderOpen) { setLoreReorderOpen(false); return true; }
     if (plotCharReorderOpen) { setPlotCharReorderOpen(false); return true; }
     if (talkProfileReorderOpen) { setTalkProfileReorderOpen(false); return true; }
@@ -3132,6 +3310,14 @@ export default function Editor({
                   />
                 </span>
               </div>
+              <button
+                type="button"
+                className="preview-float-button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => setPreviewOpen(true)}
+              >
+                プレビュー
+              </button>
               <div className="form-card public-intro-card">
                 <div className="public-intro-head">
                   <h2>紹介文</h2>
@@ -3991,6 +4177,13 @@ export default function Editor({
         </Modal>
       )}
 
+      {previewOpen && draft.category === 'PLOT' && (
+        <PublicIntroPreview
+          intro={draft.publicIntro}
+          characters={draft.characters}
+          onClose={() => setPreviewOpen(false)}
+        />
+      )}
       {exportOpen && (
         <ExportDialog
           onSelect={handleExportSelect}
