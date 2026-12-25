@@ -1831,6 +1831,56 @@ function MarkdownView({ text }: { text: string }) {
   return <div className="md-body">{renderMdBlocks(parseMarkdown(text), 'md')}</div>;
 }
 
+/**
+ * 紹介文プレビューボタン（画面右上に常時表示）。
+ * position: fixed はレイアウトビューポート基準のため、キーボード表示時に
+ * visual viewport がずれると（offsetTop/offsetLeft > 0）画面外へ寄ってしまう。
+ * visualViewport のオフセット分だけ translate して、常に見えている画面の
+ * 右上に留まるようにする。スクロール中も再描画なしで直接スタイルを更新する。
+ */
+function PreviewFloatButton({ onClick }: { onClick: () => void }) {
+  const ref = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    let raf = 0;
+    const update = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        const el = ref.current;
+        if (el) {
+          el.style.transform = `translate3d(${vv.offsetLeft}px, ${vv.offsetTop}px, 0)`;
+        }
+      });
+    };
+    update();
+    vv.addEventListener('resize', update);
+    vv.addEventListener('scroll', update);
+    window.addEventListener('resize', update);
+    window.addEventListener('orientationchange', update);
+    return () => {
+      cancelAnimationFrame(raf);
+      vv.removeEventListener('resize', update);
+      vv.removeEventListener('scroll', update);
+      window.removeEventListener('resize', update);
+      window.removeEventListener('orientationchange', update);
+    };
+  }, []);
+
+  return (
+    <button
+      ref={ref}
+      type="button"
+      className="preview-float-button"
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={onClick}
+    >
+      プレビュー
+    </button>
+  );
+}
+
 /** 紹介文プレビュー（全画面・表示確認用。編集不可） */
 function PublicIntroPreview({
   intro,
@@ -3285,14 +3335,9 @@ export default function Editor({
                   />
                 </span>
               </div>
-              <button
-                type="button"
-                className="preview-float-button"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => void openPreview()}
-              >
-                プレビュー
-              </button>
+              {!previewOpen && (
+                <PreviewFloatButton onClick={() => void openPreview()} />
+              )}
               <div className="form-card public-intro-card">
                 <div className="public-intro-head">
                   <h2>紹介文</h2>

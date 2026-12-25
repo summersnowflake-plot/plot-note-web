@@ -835,16 +835,19 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
 
 /* ---------- 紹介文プレビュー ---------- */
 .preview-float-button {
+  /* 編集ヘッダー＋タブ＋文字数帯（合計約116px）の直下、画面右上に固定。
+     キーボード表示時の visual viewport のずれは JS 側で translate 補正する */
   position: fixed; z-index: 30;
-  top: calc(env(safe-area-inset-top) + 86px);
+  top: calc(env(safe-area-inset-top) + 122px);
   right: max(14px, calc((100vw - 860px) / 2 + 14px));
   padding: 7px 16px; border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--surface); color: var(--text);
+  border: 1px solid var(--primary);
+  background: var(--primary-container); color: var(--on-primary-container);
   font-size: 13.5px; font-weight: 600;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
+  will-change: transform;
 }
-.preview-float-button:hover:not(:disabled) { background: var(--surface-variant); }
+.preview-float-button:hover:not(:disabled) { filter: brightness(1.05); }
 .intro-preview {
   position: fixed; inset: 0; z-index: 70; background: var(--bg);
   display: flex; flex-direction: column;
