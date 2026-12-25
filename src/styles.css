@@ -1095,7 +1095,7 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
 /* 下部パネル: チップ列スクロール＋追加/編集固定 */
 .standalone-chip-bar {
   display: flex; align-items: center; gap: 10px;
-  padding: 10px 0 4px;
+  padding: 10px 0;
   border-bottom: 1px solid var(--border);
 }
 .standalone-chip-scroll {
@@ -1103,7 +1103,7 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
   display: flex; gap: 10px; overflow-x: auto; overflow-y: hidden;
   overscroll-behavior-x: contain; overscroll-behavior-y: none;
   touch-action: pan-x; scrollbar-width: none;
-  -webkit-overflow-scrolling: touch; padding: 2px 2px 10px;
+  -webkit-overflow-scrolling: touch; padding: 2px;
 }
 .standalone-chip-scroll::-webkit-scrollbar { display: none; }
 .standalone-speaker-chip,
@@ -1119,10 +1119,6 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
 .standalone-speaker-chip.active {
   border-color: var(--primary);
   box-shadow: inset 0 0 0 1px var(--primary);
-}
-.standalone-speaker-chip.active::after {
-  content: ''; position: absolute; left: 22%; right: 22%; bottom: -7px;
-  height: 3px; border-radius: 999px; background: var(--text);
 }
 .standalone-chip-action:disabled { opacity: 0.45; }
 .standalone-edit-mark { font-weight: 700; letter-spacing: -0.18em; font-size: 14px; }

@@ -18,6 +18,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import Editor from './Editor';
+import { runBackHandlers } from './back';
 import {
   IconBook,
   IconCalendar,
@@ -268,10 +269,10 @@ export default function App() {
   const importInputRef = useRef<HTMLInputElement>(null);
   const toastTimer = useRef<number | null>(null);
 
-  const showToast = useCallback((message: string) => {
+  const showToast = useCallback((message: string, duration = 4000) => {
     setToast(message);
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
-    toastTimer.current = window.setTimeout(() => setToast(''), 4000);
+    toastTimer.current = window.setTimeout(() => setToast(''), duration);
   }, []);
 
   const isCloud = user !== null;
@@ -301,6 +302,65 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem(SORT_KEY, JSON.stringify(sort));
   }, [sort]);
+
+  // ブラウザの戻る操作（スマホのバックキー）:
+  // アプリ内の画面遷移（ダイアログ→編集→フォルダ等）を優先し、
+  // 最上位（一覧・起動画面）では一度目にトーストを出して、二度目で実際に戻る。
+  const backActionRef = useRef<() => boolean>(() => false);
+  backActionRef.current = () => {
+    if (runBackHandlers()) return true;
+    if (confirm) { setConfirm(null); return true; }
+    if (prompt) { setPrompt(null); return true; }
+    if (moveTarget) { setMoveTarget(null); return true; }
+    if (exportTarget) { setExportTarget(null); return true; }
+    if (limitsDialog) { setLimitsDialog(null); return true; }
+    if (settingsOpen) { setSettingsOpen(false); return true; }
+    if (createOpen) { setCreateOpen(false); return true; }
+    if (fabOpen) { setFabOpen(false); return true; }
+    if (openMenuId) { setOpenMenuId(null); return true; }
+    if (panel) { setPanel(null); return true; }
+    if (selectMode) {
+      setSelectMode(false);
+      setChecked(new Set());
+      return true;
+    }
+    if (selectedId) { setSelectedId(null); return true; }
+    if (openFolderId) { setOpenFolderId(''); return true; }
+    return false;
+  };
+  const lastBackAtRef = useRef(0);
+  const leavingRef = useRef(false);
+  useEffect(() => {
+    const pushTrap = () => {
+      window.history.pushState({ plotNoteBackTrap: true }, '');
+    };
+    if (
+      !(window.history.state as { plotNoteBackTrap?: boolean } | null)
+        ?.plotNoteBackTrap
+    ) {
+      pushTrap();
+    }
+    const onPopState = () => {
+      if (leavingRef.current) return;
+      if (backActionRef.current()) {
+        lastBackAtRef.current = 0;
+        pushTrap();
+        return;
+      }
+      const now = Date.now();
+      if (now - lastBackAtRef.current < 2000) {
+        // 二度目の戻る操作: 実際に戻る（サイトを閉じる方向へ）
+        leavingRef.current = true;
+        window.history.back();
+        return;
+      }
+      lastBackAtRef.current = now;
+      showToast('もう一度戻る操作でサイトを閉じる', 2000);
+      pushTrap();
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [showToast]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

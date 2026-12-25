@@ -66,8 +66,8 @@ import {
   IconSave,
   IconSend,
   IconTrash,
-  IconUndo,
 } from './icons';
+import { registerBackHandler } from './back';
 
 const CATEGORY_META: Record<string, { color: string; title: string }> = {
   PLOT: { color: '#5B56C6', title: 'プロット' },
@@ -1754,13 +1754,6 @@ export default function Editor({
     intros: PlotIntro[];
     selectedId: string;
   } | null>(null);
-  const initialRef = useRef<PlotEntry | null>(null);
-  if (initialRef.current === null) {
-    initialRef.current = {
-      ...entry,
-      introMessages: effectiveIntroMessages(entry),
-    };
-  }
   const [script, setScript] = useState('');
   const draftRef = useRef(draft);
   draftRef.current = draft;
@@ -2150,18 +2143,24 @@ export default function Editor({
     });
   };
 
-  const undo = () => {
-    if (!initialRef.current) return;
-    setDraft(initialRef.current);
-    setScript(
-      formatIntroScript(
-        initialRef.current.introMessages,
-        initialRef.current.introCharacters,
-      ),
-    );
+  // ブラウザの戻る操作: ダイアログ・サブ画面が開いていればまずそれを閉じる
+  const backHandlerRef = useRef<() => boolean>(() => false);
+  backHandlerRef.current = () => {
+    if (deleteCharId) { setDeleteCharId(null); return true; }
+    if (editCharsOpen) { setEditCharsOpen(false); setEditingCharId(null); return true; }
+    if (addCharOpen) { setAddCharOpen(false); return true; }
+    if (memoRenameOpen) { setMemoRenameOpen(false); return true; }
+    if (clearConfirm) { setClearConfirm(false); return true; }
+    if (exportOpen) { setExportOpen(false); return true; }
+    if (menuOpen) { setMenuOpen(false); return true; }
+    if (situationEdit) { setSituationEdit(null); return true; }
+    if (introEdit) { setIntroEdit(null); return true; }
+    return false;
   };
-  const isDirtyFromInitial =
-    JSON.stringify(draft) !== JSON.stringify(initialRef.current);
+  useEffect(
+    () => registerBackHandler(() => backHandlerRef.current()),
+    [],
+  );
 
   return (
     <div
@@ -2866,16 +2865,6 @@ export default function Editor({
               {draft.content === '' ? 0 : draft.content.split('\n').length}行）
             </span>
             <span className="spacer" />
-            <button
-              type="button"
-              className="icon-button"
-              aria-label="元に戻す"
-              title="元に戻す"
-              disabled={!isDirtyFromInitial}
-              onClick={undo}
-            >
-              <IconUndo size={21} />
-            </button>
             <button
               type="button"
               className="icon-button cat-save-button"

@@ -201,16 +201,6 @@ export const IconCheckCircle = ({ size = 15, className }: IconProps) =>
     </>,
   );
 
-export const IconUndo = ({ size = 22, className }: IconProps) =>
-  base(
-    size,
-    className,
-    <>
-      <path d="M8.5 6 5 9.5 8.5 13" />
-      <path d="M5 9.5h9a5.5 5.5 0 0 1 0 11h-3" />
-    </>,
-  );
-
 export const IconChevronUp = ({ size = 20, className }: IconProps) =>
   base(size, className, <path d="m6 14.5 6-6 6 6" />);
 
