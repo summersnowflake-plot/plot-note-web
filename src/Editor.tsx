@@ -411,9 +411,14 @@ const MessageChat = forwardRef<
     [],
   );
 
+  const prevMessageCountRef = useRef(messages.length);
   useEffect(() => {
     const el = messagesRef.current;
-    if (el && !inline) el.scrollTop = el.scrollHeight;
+    // 開いた直後は先頭（タイトル等）を見せ、メッセージ追加時のみ最下部へ
+    if (el && !inline && messages.length > prevMessageCountRef.current) {
+      el.scrollTop = el.scrollHeight;
+    }
+    prevMessageCountRef.current = messages.length;
   }, [messages.length, inline]);
 
   const focusInput = (atEnd = true) => {
