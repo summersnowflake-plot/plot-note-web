@@ -28,8 +28,6 @@ import {
   CharLimits,
   INTRO_MAX_CHARACTERS,
   INTRO_MAX_MESSAGES,
-  LOREBOOK_ITEM_MAX_KEYWORDS,
-  LOREBOOK_ITEM_MAX_KEYWORD_LENGTH,
   LOREBOOK_MAX_ITEMS,
   PLOT_MAX_CHARACTERS,
   PLOT_MAX_INTROS,
@@ -155,14 +153,14 @@ export function charLimitWarnings(entry: PlotEntry, limits: CharLimits): string[
       over(`項目${i + 1}のタイトル`, count(item.title), limits.lorebookItemTitleMax);
       over(`項目${i + 1}の内容`, count(item.content), limits.lorebookItemContentMax);
       const kws = parsedKeywords(item);
-      if (kws.length > LOREBOOK_ITEM_MAX_KEYWORDS) {
+      if (kws.length > limits.lorebookKeywordMaxCount) {
         warnings.push(
-          `項目${i + 1}のキーワードが上限を超えています（${kws.length} / ${LOREBOOK_ITEM_MAX_KEYWORDS}件）`,
+          `項目${i + 1}のキーワードが上限を超えています（${kws.length} / ${limits.lorebookKeywordMaxCount}件）`,
         );
       }
-      if (kws.some((k) => k.length > LOREBOOK_ITEM_MAX_KEYWORD_LENGTH)) {
+      if (kws.some((k) => k.length > limits.lorebookKeywordMaxLength)) {
         warnings.push(
-          `項目${i + 1}のキーワードに${LOREBOOK_ITEM_MAX_KEYWORD_LENGTH}文字を超えるものがあります`,
+          `項目${i + 1}のキーワードに${limits.lorebookKeywordMaxLength}文字を超えるものがあります`,
         );
       }
     });
@@ -189,7 +187,9 @@ interface FieldProps {
   limit?: number;
   required?: boolean;
   counterText?: string;
+  counterOver?: boolean;
   note?: string;
+  error?: string;
   onCopy?: () => void;
 }
 
@@ -202,14 +202,16 @@ function Field({
   limit,
   required,
   counterText,
+  counterOver,
   note,
+  error,
   onCopy,
 }: FieldProps) {
-  const over = limit !== undefined && value.length > limit;
+  const over = counterOver ?? (limit !== undefined && value.length > limit);
   const counter =
     counterText ?? (limit !== undefined ? `${value.length}/${limit}` : undefined);
   return (
-    <label className="field">
+    <label className={error ? 'field field-error' : 'field'}>
       <span className="field-label">
         <span>
           {required && <span className="required-mark">＊</span>}
@@ -256,6 +258,7 @@ function Field({
           </span>
         )}
       </span>
+      {error && <span className="field-error-text">{error}</span>}
     </label>
   );
 }
@@ -1696,6 +1699,134 @@ function AddBand({
   );
 }
 
+/** 配列の要素を from から over の位置へ移動した新しい配列を返す */
+function moveItem<T>(arr: T[], from: number, over: number): T[] {
+  const next = [...arr];
+  const [moved] = next.splice(from, 1);
+  next.splice(over, 0, moved);
+  return next;
+}
+
+interface ListDragState {
+  from: number;
+  over: number;
+  dy: number;
+  startY: number;
+  pointerId: number;
+}
+
+/**
+ * 6点トグルを掴んで上下スライドで並び替える共通ドラッグ。
+ * 長押し不要、上下移動のみ、移動先は破線枠（.drag-over）、端付近で自動スクロール。
+ * 行要素には data-drag-index を付けること。
+ */
+function useListDrag(onDrop: (from: number, over: number) => void) {
+  const [drag, setDrag] = useState<ListDragState | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const handlers = (idx: number) => ({
+    onPointerDown: (e: React.PointerEvent<HTMLElement>) => {
+      if (e.button !== undefined && e.button !== 0) return;
+      e.preventDefault();
+      e.currentTarget.setPointerCapture(e.pointerId);
+      setDrag({ from: idx, over: idx, dy: 0, startY: e.clientY, pointerId: e.pointerId });
+    },
+    onPointerMove: (e: React.PointerEvent<HTMLElement>) => {
+      if (!drag || drag.pointerId !== e.pointerId) return;
+      const container = containerRef.current;
+      let over = drag.from;
+      if (container) {
+        container
+          .querySelectorAll<HTMLElement>('[data-drag-index]')
+          .forEach((row) => {
+            const rect = row.getBoundingClientRect();
+            const mid = rect.top + rect.height / 2;
+            const rowIndex = Number(row.dataset.dragIndex);
+            if (e.clientY > mid && rowIndex > over) over = rowIndex;
+            if (e.clientY < mid && rowIndex < over) over = rowIndex;
+          });
+        // 端付近では自動スクロール（ポップアップ内はコンテナ、画面内はウィンドウ）
+        if (container.scrollHeight > container.clientHeight + 4) {
+          const cRect = container.getBoundingClientRect();
+          if (e.clientY < cRect.top + 48) container.scrollTop -= 12;
+          else if (e.clientY > cRect.bottom - 48) container.scrollTop += 12;
+        } else if (e.clientY < 72) {
+          window.scrollBy(0, -12);
+        } else if (e.clientY > window.innerHeight - 72) {
+          window.scrollBy(0, 12);
+        }
+      }
+      setDrag({ ...drag, over, dy: e.clientY - drag.startY });
+    },
+    onPointerUp: (e: React.PointerEvent<HTMLElement>) => {
+      if (!drag || drag.pointerId !== e.pointerId) return;
+      const { from, over } = drag;
+      setDrag(null);
+      if (over !== from) onDrop(from, over);
+    },
+    onPointerCancel: () => setDrag(null),
+  });
+  return { drag, containerRef, handlers };
+}
+
+/** 設定集と同方式の並び替えポップアップ（左端6点トグル、上下スライド） */
+function ReorderModal({
+  title,
+  items,
+  emptyText,
+  onReorder,
+  onClose,
+}: {
+  title: string;
+  items: { id: string; label: string }[];
+  emptyText: string;
+  onReorder: (from: number, over: number) => void;
+  onClose: () => void;
+}) {
+  const { drag, containerRef, handlers } = useListDrag(onReorder);
+  return (
+    <Modal title={title} onClose={onClose}>
+      {items.length === 0 ? (
+        <p className="hint">{emptyText}</p>
+      ) : (
+        <div className="intro-char-list lore-reorder-list" ref={containerRef}>
+          {items.map((item, idx) => {
+            const isDragging = drag?.from === idx;
+            const isOver = drag !== null && drag.over === idx && drag.from !== idx;
+            return (
+              <div
+                key={item.id}
+                data-drag-index={idx}
+                className={`intro-char-row${isDragging ? ' dragging' : ''}${
+                  isOver ? ' drag-over' : ''
+                }`}
+                style={
+                  isDragging ? { transform: `translateY(${drag.dy}px)` } : undefined
+                }
+              >
+                <span
+                  className="intro-char-drag"
+                  role="button"
+                  aria-label="ドラッグして並び替え"
+                  title="ドラッグして並び替え"
+                  {...handlers(idx)}
+                >
+                  <IconDragDots size={20} />
+                </span>
+                <span className="intro-char-name">{item.label}</span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+      <div className="modal-actions">
+        <button type="button" className="primary" onClick={onClose}>
+          閉じる
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
 export default function Editor({
   entry,
   limits,
@@ -1742,6 +1873,8 @@ export default function Editor({
   const [clearConfirm, setClearConfirm] = useState(false);
   const [loreOpenMap, setLoreOpenMap] = useState<Record<string, boolean>>({});
   const [loreReorderOpen, setLoreReorderOpen] = useState(false);
+  const [plotCharReorderOpen, setPlotCharReorderOpen] = useState(false);
+  const [talkProfileReorderOpen, setTalkProfileReorderOpen] = useState(false);
   const [loreDrag, setLoreDrag] = useState<{
     from: number;
     over: number;
@@ -1830,6 +1963,18 @@ export default function Editor({
   }, []);
 
   const patch = (p: Partial<PlotEntry>) => setDraft((d) => ({ ...d, ...p }));
+
+  // 状況例・プロット内イントロ: 行左端の6点トグルで直接並び替え
+  // （イントロは同じ plotIntros 配列を参照するため、編集画面のチップ順にも連動する）
+  const situationDrag = useListDrag((from, over) =>
+    setDraft((d) => ({
+      ...d,
+      situationExamples: moveItem(d.situationExamples, from, over),
+    })),
+  );
+  const plotIntroDrag = useListDrag((from, over) =>
+    setDraft((d) => ({ ...d, plotIntros: moveItem(d.plotIntros, from, over) })),
+  );
 
   const meta = CATEGORY_META[draft.category];
   const isPlain = draft.category === 'PROFILE' || draft.category === 'INTRO';
@@ -2205,6 +2350,8 @@ export default function Editor({
   const backHandlerRef = useRef<() => boolean>(() => false);
   backHandlerRef.current = () => {
     if (loreReorderOpen) { setLoreReorderOpen(false); return true; }
+    if (plotCharReorderOpen) { setPlotCharReorderOpen(false); return true; }
+    if (talkProfileReorderOpen) { setTalkProfileReorderOpen(false); return true; }
     if (deleteCharId) { setDeleteCharId(null); return true; }
     if (editCharsOpen) { setEditCharsOpen(false); setEditingCharId(null); return true; }
     if (addCharOpen) { setAddCharOpen(false); return true; }
@@ -2411,7 +2558,19 @@ export default function Editor({
                 </div>
               </Section>
 
-              <Section title="キャラクター">
+              <Section
+                title="キャラクター"
+                right={
+                <button
+                  type="button"
+                  className="section-reorder-button"
+                  disabled={draft.characters.length < 2}
+                  onClick={() => setPlotCharReorderOpen(true)}
+                >
+                  並び替え
+                </button>
+              }
+              >
                 {draft.characters.map((ch, idx) => (
                   <SubCard
                     key={ch.id}
@@ -2461,7 +2620,19 @@ export default function Editor({
                 />
               </Section>
 
-              <Section title="トークプロフィール">
+              <Section
+                title="トークプロフィール"
+                right={
+                <button
+                  type="button"
+                  className="section-reorder-button"
+                  disabled={draft.talkProfiles.length < 2}
+                  onClick={() => setTalkProfileReorderOpen(true)}
+                >
+                  並び替え
+                </button>
+              }
+              >
                 {draft.talkProfiles.map((tp, idx) => (
                   <SubCard
                     key={tp.id}
@@ -2549,8 +2720,35 @@ export default function Editor({
                   </span>
                 }
               >
-                {draft.situationExamples.map((ex, idx) => (
-                  <div className="list-row-card" key={ex.id}>
+                <div ref={situationDrag.containerRef}>
+                {draft.situationExamples.map((ex, idx) => {
+                  const isDragging = situationDrag.drag?.from === idx;
+                  const isOver =
+                    situationDrag.drag !== null &&
+                    situationDrag.drag.over === idx &&
+                    situationDrag.drag.from !== idx;
+                  return (
+                  <div
+                    className={`list-row-card${isDragging ? ' dragging' : ''}${
+                      isOver ? ' drag-over' : ''
+                    }`}
+                    data-drag-index={idx}
+                    style={
+                      isDragging
+                        ? { transform: `translateY(${situationDrag.drag?.dy ?? 0}px)` }
+                        : undefined
+                    }
+                    key={ex.id}
+                  >
+                    <span
+                      className="list-row-drag"
+                      role="button"
+                      aria-label="ドラッグして並び替え"
+                      title="ドラッグして並び替え"
+                      {...situationDrag.handlers(idx)}
+                    >
+                      <IconDragDots size={20} />
+                    </span>
                     <button
                       type="button"
                       className="list-row-open"
@@ -2581,7 +2779,9 @@ export default function Editor({
                       <IconTrash size={19} />
                     </button>
                   </div>
-                ))}
+                  );
+                })}
+                </div>
                 <AddBand
                   label={`状況例を追加 ${draft.situationExamples.length}/${PLOT_MAX_SITUATION_EXAMPLES}`}
                   disabled={
@@ -2597,8 +2797,35 @@ export default function Editor({
               </Section>
 
               <Section title="イントロ">
-                {draft.plotIntros.map((intro, idx) => (
-                  <div className="list-row-card" key={intro.id}>
+                <div ref={plotIntroDrag.containerRef}>
+                {draft.plotIntros.map((intro, idx) => {
+                  const isDragging = plotIntroDrag.drag?.from === idx;
+                  const isOver =
+                    plotIntroDrag.drag !== null &&
+                    plotIntroDrag.drag.over === idx &&
+                    plotIntroDrag.drag.from !== idx;
+                  return (
+                  <div
+                    className={`list-row-card${isDragging ? ' dragging' : ''}${
+                      isOver ? ' drag-over' : ''
+                    }`}
+                    data-drag-index={idx}
+                    style={
+                      isDragging
+                        ? { transform: `translateY(${plotIntroDrag.drag?.dy ?? 0}px)` }
+                        : undefined
+                    }
+                    key={intro.id}
+                  >
+                    <span
+                      className="list-row-drag"
+                      role="button"
+                      aria-label="ドラッグして並び替え"
+                      title="ドラッグして並び替え"
+                      {...plotIntroDrag.handlers(idx)}
+                    >
+                      <IconDragDots size={20} />
+                    </span>
                     <button
                       type="button"
                       className="list-row-open"
@@ -2629,7 +2856,9 @@ export default function Editor({
                       <IconTrash size={19} />
                     </button>
                   </div>
-                ))}
+                  );
+                })}
+                </div>
                 <AddBand
                   label={`イントロを追加 ${draft.plotIntros.length}/${PLOT_MAX_INTROS}`}
                   disabled={draft.plotIntros.length >= PLOT_MAX_INTROS}
@@ -2849,14 +3078,34 @@ export default function Editor({
                     })
                   }
                 />
+                {(() => {
+                  const kws = parsedKeywords(item);
+                  const overLengthCount = kws.filter(
+                    (k) => k.length > limits.lorebookKeywordMaxLength,
+                  ).length;
+                  const overCount = kws.length > limits.lorebookKeywordMaxCount;
+                  const error =
+                    [
+                      overLengthCount > 0
+                        ? `${overLengthCount}文字を超過しているキーワードがあります`
+                        : null,
+                      overCount
+                        ? `キーワードは最大${limits.lorebookKeywordMaxCount}個までです`
+                        : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' ') || undefined;
+                  return (
                 <Field
                   required
                   label="キーワード"
                   value={item.keywords}
                   rows={3}
                   placeholder="キーワードを入力（例: A、B、C）"
-                  note={`各${LOREBOOK_ITEM_MAX_KEYWORD_LENGTH}字以内、最大${LOREBOOK_ITEM_MAX_KEYWORDS}個まで`}
-                  counterText={`${parsedKeywords(item).length}/${LOREBOOK_ITEM_MAX_KEYWORDS}個`}
+                  note={`各${limits.lorebookKeywordMaxLength}字以内、最大${limits.lorebookKeywordMaxCount}個まで`}
+                  counterText={`${kws.length}/${limits.lorebookKeywordMaxCount}個`}
+                  counterOver={overCount || overLengthCount > 0}
+                  error={error}
                   onCopy={() => copyField('キーワード', item.keywords)}
                   onChange={(v) =>
                     patch({
@@ -2866,6 +3115,8 @@ export default function Editor({
                     })
                   }
                 />
+                  );
+                })()}
                 <Field
                   required
                   label="内容"
@@ -3217,6 +3468,40 @@ export default function Editor({
             patch({ plotIntros: kept.slice(0, PLOT_MAX_INTROS) });
             setIntroEdit(null);
           }}
+        />
+      )}
+
+      {plotCharReorderOpen && (
+        <ReorderModal
+          title="キャラクターの並び替え"
+          items={draft.characters.map((ch, idx) => ({
+            id: ch.id,
+            label: ch.name.trim() || `キャラクター${idx + 1}`,
+          }))}
+          emptyText="キャラクターが登録されていません。"
+          onReorder={(from, over) =>
+            patch({ characters: moveItem(draft.characters, from, over) })
+          }
+          onClose={() => setPlotCharReorderOpen(false)}
+        />
+      )}
+
+      {talkProfileReorderOpen && (
+        <ReorderModal
+          title="トークプロフィールの並び替え"
+          items={draft.talkProfiles.map((tp, idx) => ({
+            id: tp.id,
+            label:
+              tp.name.trim() ||
+              (tp.usePlayerName
+                ? 'ユーザー名を使用'
+                : `トークプロフィール${idx + 1}`),
+          }))}
+          emptyText="トークプロフィールが登録されていません。"
+          onReorder={(from, over) =>
+            patch({ talkProfiles: moveItem(draft.talkProfiles, from, over) })
+          }
+          onClose={() => setTalkProfileReorderOpen(false)}
         />
       )}
 

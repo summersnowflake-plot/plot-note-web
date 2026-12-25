@@ -149,6 +149,8 @@ const LIMIT_GROUPS: {
       { key: 'lorebookDescMax', label: '簡単な説明' },
       { key: 'lorebookItemTitleMax', label: '各項目の題名' },
       { key: 'lorebookItemContentMax', label: '各項目の内容' },
+      { key: 'lorebookKeywordMaxLength', label: 'キーワード1個の文字数' },
+      { key: 'lorebookKeywordMaxCount', label: 'キーワードの個数上限' },
     ],
   },
 ];

@@ -99,8 +99,6 @@ export interface PlotFolder {
 export const MAX_ENTRY_TITLE_LENGTH = 120;
 export const MAX_ENTRY_CONTENT_LENGTH = 100_000;
 export const LOREBOOK_MAX_ITEMS = 50;
-export const LOREBOOK_ITEM_MAX_KEYWORDS = 5;
-export const LOREBOOK_ITEM_MAX_KEYWORD_LENGTH = 20;
 export const PLOT_MAX_CHARACTERS = 10;
 export const PLOT_MAX_TALK_PROFILES = 5;
 export const PLOT_MAX_SITUATION_EXAMPLES = 5;
@@ -126,6 +124,9 @@ export interface CharLimits {
   lorebookDescMax: number;
   lorebookItemTitleMax: number;
   lorebookItemContentMax: number;
+  // Web版追加項目（既存JSONに無い場合はデフォルト補完。Android版は未知項目を無視する想定）
+  lorebookKeywordMaxLength: number;
+  lorebookKeywordMaxCount: number;
   standaloneIntroMax: number;
 }
 
@@ -145,6 +146,8 @@ export const DEFAULT_CHAR_LIMITS: CharLimits = {
   lorebookDescMax: 50,
   lorebookItemTitleMax: 20,
   lorebookItemContentMax: 500,
+  lorebookKeywordMaxLength: 20,
+  lorebookKeywordMaxCount: 5,
   standaloneIntroMax: 5000,
 };
 
@@ -164,6 +167,8 @@ const LIMIT_RANGES: Record<keyof CharLimits, [number, number]> = {
   lorebookDescMax: [1, 100_000],
   lorebookItemTitleMax: [1, 500],
   lorebookItemContentMax: [1, 100_000],
+  lorebookKeywordMaxLength: [1, 500],
+  lorebookKeywordMaxCount: [1, 100],
   standaloneIntroMax: [1, 100_000],
 };
 
@@ -171,7 +176,8 @@ export function normalizeCharLimits(
   raw: Partial<CharLimits> | null | undefined,
   fallback: CharLimits = DEFAULT_CHAR_LIMITS,
 ): CharLimits {
-  const out = { ...fallback };
+  // fallbackに新項目が無い旧データでもデフォルトで補完する
+  const out = { ...DEFAULT_CHAR_LIMITS, ...fallback };
   if (raw && typeof raw === 'object') {
     (Object.keys(DEFAULT_CHAR_LIMITS) as (keyof CharLimits)[]).forEach((key) => {
       const v = raw[key];
@@ -200,6 +206,8 @@ export const CHAR_LIMIT_LABELS: { key: keyof CharLimits; label: string; categori
   { key: 'lorebookDescMax', label: '設定集の簡単な紹介の文字数上限', categories: ['LOREBOOK'] },
   { key: 'lorebookItemTitleMax', label: '設定集項目タイトルの文字数上限', categories: ['LOREBOOK'] },
   { key: 'lorebookItemContentMax', label: '設定集項目内容の文字数上限', categories: ['LOREBOOK'] },
+  { key: 'lorebookKeywordMaxLength', label: '設定集キーワード1個の文字数上限', categories: ['LOREBOOK'] },
+  { key: 'lorebookKeywordMaxCount', label: '設定集キーワードの個数上限', categories: ['LOREBOOK'] },
   { key: 'standaloneIntroMax', label: 'イントロ全体の文字数上限', categories: ['INTRO'] },
 ];
 
