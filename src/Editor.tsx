@@ -1957,7 +1957,9 @@ export default function Editor({
       ];
     }
     const plainItems = [
-      { label: 'テンプレートを挿入', action: insertTemplate },
+      ...(draft.category === 'PROFILE'
+        ? [{ label: 'テンプレートを挿入', action: insertTemplate }]
+        : []),
       {
         label: 'タイトルごとコピー',
         action: () =>
@@ -3388,7 +3390,7 @@ export default function Editor({
       )}
       {clearConfirm && (
         <Modal title="本文をクリアしますか？" onClose={() => setClearConfirm(false)}>
-          <p>本文を空にします（「元に戻す」で復元できます）。</p>
+          <p>本文を空にします。この動作は取り消せません。</p>
           <div className="modal-actions">
             <button type="button" onClick={() => setClearConfirm(false)}>
               キャンセル
