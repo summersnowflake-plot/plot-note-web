@@ -1696,7 +1696,7 @@ export default function App() {
                     >
                       ←
                     </button>
-                    {openFolder.name}
+                    <span className="folder-name">{openFolder.name}</span>
                   </h1>
                 ) : (
                   <h1>{categoryLabel}</h1>
