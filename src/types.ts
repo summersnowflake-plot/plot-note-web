@@ -313,6 +313,46 @@ export const CATEGORY_TEMPLATES: Record<Category, string> = {
   INTRO: '*状況や情景の描写をここに記入*\n\n「最初のセリフをここに記入」\n',
 };
 
+// --- テンプレート（プロット／トークプロフィールで別個に管理） ---
+export type TemplateKind = 'PLOT' | 'PROFILE';
+
+export interface TextTemplate {
+  id: string;
+  title: string;
+  content: string;
+}
+
+export type TemplateCollections = Record<TemplateKind, TextTemplate[]>;
+
+/** 初回のみ登録される初期テンプレート（削除後は復活しない） */
+export function defaultTemplateCollections(): TemplateCollections {
+  return {
+    PLOT: [
+      {
+        id: 'seed-plot-example',
+        title: 'テンプレート例',
+        content: [
+          '名前:',
+          '読み:',
+          '年齢:',
+          '職業:',
+          '容姿:',
+          '性格:',
+          '好き:',
+          '嫌い:',
+        ].join('\n'),
+      },
+    ],
+    PROFILE: [
+      {
+        id: 'seed-profile-default',
+        title: 'テンプレート例',
+        content: CATEGORY_TEMPLATES.PROFILE,
+      },
+    ],
+  };
+}
+
 export const CATEGORY_FALLBACK_PREVIEW: Record<Category, string> = {
   PLOT: 'キャラ未設定',
   LOREBOOK: '項目未設定',

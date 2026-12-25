@@ -24,7 +24,6 @@ import {
   suppressFlushIds,
 } from './components';
 import {
-  CATEGORY_TEMPLATES,
   CharLimits,
   INTRO_MAX_CHARACTERS,
   INTRO_MAX_MESSAGES,
@@ -35,6 +34,9 @@ import {
   PLOT_MAX_TALK_PROFILES,
   PlotEntry,
   PlotIntro,
+  TemplateCollections,
+  TemplateKind,
+  TextTemplate,
   Role,
   SituationExample,
   SituationMessage,
@@ -45,6 +47,7 @@ import {
   blankPlotIntro,
   blankSituationExample,
   blankTalkProfile,
+  newDocId,
   parsedKeywords,
 } from './types';
 import {
@@ -62,10 +65,12 @@ import {
   IconList,
   IconQuote,
   IconSave,
+  IconSearch,
   IconSend,
   IconTrash,
 } from './icons';
 import { registerBackHandler } from './back';
+import { loadTemplates, saveTemplates } from './store';
 import {
   parseMarkdown,
   type MdBlock,
@@ -198,9 +203,17 @@ interface CompositionState {
   waiters: Set<() => void>;
 }
 
-const compositionStates = new WeakMap<HTMLTextAreaElement, CompositionState>();
+type TextInputElement = HTMLInputElement | HTMLTextAreaElement;
 
-function getCompositionState(el: HTMLTextAreaElement): CompositionState {
+/** テンプレート挿入先（最後にフォーカスされたテキストボックス） */
+interface TemplateTarget {
+  el: TextInputElement;
+  setValue: (v: string) => void;
+}
+
+const compositionStates = new WeakMap<TextInputElement, CompositionState>();
+
+function getCompositionState(el: TextInputElement): CompositionState {
   let state = compositionStates.get(el);
   if (!state) {
     state = {
@@ -216,7 +229,7 @@ function getCompositionState(el: HTMLTextAreaElement): CompositionState {
 }
 
 function inferCompositionRange(
-  el: HTMLTextAreaElement,
+  el: TextInputElement,
   data: string,
   fallbackStart: number,
 ): { start: number; end: number } {
@@ -232,7 +245,7 @@ function inferCompositionRange(
 
 function compositionHandlers() {
   return {
-    onCompositionStart: (e: React.CompositionEvent<HTMLTextAreaElement>) => {
+    onCompositionStart: (e: React.CompositionEvent<TextInputElement>) => {
       const el = e.currentTarget;
       const state = getCompositionState(el);
       const data = e.data ?? '';
@@ -246,7 +259,7 @@ function compositionHandlers() {
       state.end = range.end;
       state.data = data;
     },
-    onCompositionUpdate: (e: React.CompositionEvent<HTMLTextAreaElement>) => {
+    onCompositionUpdate: (e: React.CompositionEvent<TextInputElement>) => {
       const el = e.currentTarget;
       const state = getCompositionState(el);
       const data = e.data ?? '';
@@ -256,7 +269,7 @@ function compositionHandlers() {
       state.end = range.end;
       state.data = data;
     },
-    onCompositionEnd: (e: React.CompositionEvent<HTMLTextAreaElement>) => {
+    onCompositionEnd: (e: React.CompositionEvent<TextInputElement>) => {
       const el = e.currentTarget;
       const state = getCompositionState(el);
       const data = e.data ?? state.data;
@@ -282,7 +295,7 @@ interface CommittedTextState {
 }
 
 async function commitComposition(
-  el: HTMLTextAreaElement,
+  el: TextInputElement,
 ): Promise<CommittedTextState> {
   const state = compositionStates.get(el);
   const selectionStart = el.selectionStart ?? el.value.length;
@@ -341,7 +354,7 @@ async function commitComposition(
 }
 
 function focusTextSelection(
-  el: HTMLTextAreaElement,
+  el: TextInputElement,
   start: number,
   end: number,
 ) {
@@ -355,11 +368,11 @@ function focusTextSelection(
   });
 }
 
-const textEditQueues = new WeakMap<HTMLTextAreaElement, Promise<void>>();
+const textEditQueues = new WeakMap<TextInputElement, Promise<void>>();
 
 /** 同じ入力欄への挿入処理を直列化し、連打時の上書きを防ぐ */
 function queueTextEdit(
-  el: HTMLTextAreaElement,
+  el: TextInputElement,
   task: () => Promise<void>,
 ): Promise<void> {
   const previous = textEditQueues.get(el) ?? Promise.resolve();
@@ -383,6 +396,8 @@ interface FieldProps {
   note?: string;
   error?: string;
   onCopy?: () => void;
+  /** フォーカス時にテンプレート挿入先として登録する */
+  onTextFocus?: (target: TemplateTarget) => void;
 }
 
 function Field({
@@ -397,7 +412,13 @@ function Field({
   note,
   error,
   onCopy,
+  onTextFocus,
 }: FieldProps) {
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+  const handleFocus = (el: TextInputElement) => {
+    onTextFocus?.({ el, setValue: (v) => onChangeRef.current(v) });
+  };
   const over = counterOver ?? (limit !== undefined && value.length > limit);
   const counter =
     counterText ?? (limit !== undefined ? `${value.length}/${limit}` : undefined);
@@ -429,14 +450,18 @@ function Field({
             value={value}
             rows={rows}
             placeholder={placeholder}
+            {...compositionHandlers()}
             onChange={(e) => onChange(e.target.value)}
+            onFocus={(e) => handleFocus(e.currentTarget)}
           />
         ) : (
           <input
             type="text"
             value={value}
             placeholder={placeholder}
+            {...compositionHandlers()}
             onChange={(e) => onChange(e.target.value)}
+            onFocus={(e) => handleFocus(e.currentTarget)}
           />
         )}
         {(counter || note) && (
@@ -2229,6 +2254,293 @@ function ReorderModal({
   );
 }
 
+/**
+ * テンプレート一覧ポップアップ（プロット／トークプロフィール別）。
+ * タップで挿入、6点リーダーで並び替え、編集・削除・追加・検索ができる。
+ */
+function TemplateModal({
+  templates,
+  onChange,
+  onInsert,
+  onClose,
+  onToast,
+}: {
+  templates: TextTemplate[];
+  onChange: (list: TextTemplate[]) => void;
+  onInsert: (template: TextTemplate) => void;
+  onClose: () => void;
+  onToast: (message: string) => void;
+}) {
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [editing, setEditing] = useState<{
+    id: string | null;
+    title: string;
+    content: string;
+  } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<TextTemplate | null>(null);
+  const { drag, containerRef, handlers } = useListDrag((from, over) =>
+    onChange(moveItem(templates, from, over)),
+  );
+
+  // 戻る操作: 削除確認 → 編集画面 → 検索 → 一覧 の順に閉じる
+  const backRef = useRef<() => boolean>(() => false);
+  backRef.current = () => {
+    if (deleteTarget) {
+      setDeleteTarget(null);
+      return true;
+    }
+    if (editing) {
+      setEditing(null);
+      return true;
+    }
+    if (searchOpen) {
+      setSearchOpen(false);
+      setQuery('');
+      return true;
+    }
+    onClose();
+    return true;
+  };
+  useEffect(() => registerBackHandler(() => backRef.current()), []);
+
+  const normalizedQuery = query.trim().toLowerCase();
+  const visible = templates
+    .map((template, index) => ({ template, index }))
+    .filter(
+      ({ template }) =>
+        !normalizedQuery ||
+        template.title.toLowerCase().includes(normalizedQuery) ||
+        template.content.toLowerCase().includes(normalizedQuery),
+    );
+
+  const saveEditing = () => {
+    if (!editing) return;
+    const saved: TextTemplate = {
+      id: editing.id ?? newDocId(),
+      title: editing.title.trim(),
+      content: editing.content,
+    };
+    onChange(
+      editing.id
+        ? templates.map((t) => (t.id === editing.id ? saved : t))
+        : [...templates, saved],
+    );
+    setEditing(null);
+    onToast(editing.id ? 'テンプレートを保存しました' : 'テンプレートを追加しました');
+  };
+
+  return (
+    <Modal title="テンプレートを挿入" onClose={onClose}>
+      <div className="template-toolbar">
+        <button
+          type="button"
+          className="template-search-button"
+          aria-expanded={searchOpen}
+          onClick={() => {
+            setSearchOpen(!searchOpen);
+            if (searchOpen) setQuery('');
+          }}
+        >
+          🔍検索
+        </button>
+      </div>
+      {searchOpen && (
+        <div className="template-search-row">
+          <IconSearch size={18} />
+          <input
+            type="search"
+            value={query}
+            placeholder="タイトル・本文で検索"
+            aria-label="テンプレートを検索"
+            autoFocus
+            onChange={(e) => setQuery(e.target.value)}
+          />
+          {query && (
+            <button
+              type="button"
+              className="icon-button"
+              aria-label="検索をクリア"
+              onClick={() => setQuery('')}
+            >
+              <IconClose size={18} />
+            </button>
+          )}
+        </div>
+      )}
+
+      {templates.length === 0 ? (
+        <p className="template-empty">まだテンプレートがありません</p>
+      ) : visible.length === 0 ? (
+        <p className="template-empty">該当するテンプレートがありません</p>
+      ) : (
+        <div className="template-list" ref={containerRef}>
+          {visible.map(({ template, index }) => {
+            const isDragging = drag?.from === index;
+            const isOver =
+              drag !== null && drag.over === index && drag.from !== index;
+            const preview =
+              template.content.replace(/\s+/g, ' ').trim() || '（本文なし）';
+            return (
+              <div
+                key={template.id}
+                data-drag-index={index}
+                className={`template-row${isDragging ? ' dragging' : ''}${
+                  isOver ? ' drag-over' : ''
+                }`}
+                style={
+                  isDragging
+                    ? { transform: `translateY(${drag.dy}px)` }
+                    : undefined
+                }
+              >
+                <span
+                  className="template-drag"
+                  role="button"
+                  aria-label="ドラッグして並び替え"
+                  title="ドラッグして並び替え"
+                  {...handlers(index)}
+                >
+                  <IconDragDots size={20} />
+                </span>
+                <button
+                  type="button"
+                  className="template-main"
+                  onClick={() => onInsert(template)}
+                >
+                  <span className="template-title">
+                    {template.title.trim() || '（無題）'}
+                  </span>
+                  <span className="template-preview">{preview}</span>
+                </button>
+                <button
+                  type="button"
+                  className="template-action"
+                  aria-label={`「${template.title.trim() || '（無題）'}」を編集`}
+                  onClick={() =>
+                    setEditing({
+                      id: template.id,
+                      title: template.title,
+                      content: template.content,
+                    })
+                  }
+                >
+                  <IconEdit size={19} />
+                  <span>編集</span>
+                </button>
+                <button
+                  type="button"
+                  className="template-action template-delete"
+                  aria-label={`「${template.title.trim() || '（無題）'}」を削除`}
+                  onClick={() => setDeleteTarget(template)}
+                >
+                  <IconTrash size={19} />
+                  <span>削除</span>
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      <button
+        type="button"
+        className="template-add-button"
+        onClick={() => setEditing({ id: null, title: '', content: '' })}
+      >
+        +追加
+      </button>
+
+      {editing && (
+        <Modal
+          title={editing.id ? 'テンプレートを編集' : 'テンプレートを追加'}
+          onClose={() => setEditing(null)}
+        >
+          <label className="dialog-field">
+            タイトル
+            <input
+              type="text"
+              value={editing.title}
+              placeholder="テンプレートのタイトル"
+              autoFocus
+              onChange={(e) =>
+                setEditing({ ...editing, title: e.target.value })
+              }
+            />
+          </label>
+          <div className="dialog-field template-content-field">
+            <span>内容</span>
+            <span className="template-content-box">
+              <textarea
+                value={editing.content}
+                rows={10}
+                placeholder="テンプレートの内容"
+                aria-label="テンプレートの内容"
+                onChange={(e) =>
+                  setEditing({ ...editing, content: e.target.value })
+                }
+              />
+              <button
+                type="button"
+                className="icon-button template-content-copy"
+                aria-label="内容をコピー"
+                onClick={() => {
+                  if (!editing.content) {
+                    onToast('内容が空のためコピーできません');
+                    return;
+                  }
+                  void copyText(editing.content).then((ok) =>
+                    onToast(ok ? '内容をコピーしました' : 'コピーできませんでした'),
+                  );
+                }}
+              >
+                <IconCopy size={19} />
+              </button>
+              <span className="template-content-count">
+                {fmt(editing.content.length)}文字
+              </span>
+            </span>
+          </div>
+          <div className="modal-actions">
+            <span className="spacer" />
+            <button type="button" onClick={() => setEditing(null)}>
+              キャンセル
+            </button>
+            <button type="button" className="primary" onClick={saveEditing}>
+              保存
+            </button>
+          </div>
+        </Modal>
+      )}
+
+      {deleteTarget && (
+        <Modal title="削除しますか？" onClose={() => setDeleteTarget(null)}>
+          <p>
+            「{deleteTarget.title.trim() || '（無題）'}」を削除します。
+            この操作は取り消せません。
+          </p>
+          <div className="modal-actions">
+            <button type="button" onClick={() => setDeleteTarget(null)}>
+              いいえ
+            </button>
+            <button
+              type="button"
+              className="primary danger"
+              onClick={() => {
+                onChange(templates.filter((t) => t.id !== deleteTarget.id));
+                setDeleteTarget(null);
+                onToast('テンプレートを削除しました');
+              }}
+            >
+              はい
+            </button>
+          </div>
+        </Modal>
+      )}
+    </Modal>
+  );
+}
+
 export default function Editor({
   entry,
   limits,
@@ -2289,6 +2601,13 @@ export default function Editor({
     Record<string, boolean>
   >({});
   const formatTargetRef = useRef<FormatTarget | null>(null);
+  // テンプレート: 最後にフォーカスされたテキストボックスと一覧データ
+  const templateTargetRef = useRef<TemplateTarget | null>(null);
+  const plainBodyRef = useRef<HTMLTextAreaElement | null>(null);
+  const [templates, setTemplates] = useState<TemplateCollections | null>(null);
+  const templatesRef = useRef<TemplateCollections | null>(null);
+  const [templateOpen, setTemplateOpen] = useState(false);
+  const templateInsertingRef = useRef(false);
   const editorHeadRef = useRef<HTMLDivElement | null>(null);
   useVisualViewportFollow(editorHeadRef);
   const [formatBarVisible, setFormatBarVisible] = useState(false);
@@ -2375,6 +2694,20 @@ export default function Editor({
   persistRef.current = persist;
 
   useEffect(() => {
+    if (entry.category !== 'PLOT' && entry.category !== 'PROFILE') return;
+    let cancelled = false;
+    void loadTemplates().then((data) => {
+      if (!cancelled) {
+        templatesRef.current = data;
+        setTemplates(data);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [entry.category]);
+
+  useEffect(() => {
     if (firstRender.current) {
       firstRender.current = false;
       return;
@@ -2453,34 +2786,87 @@ export default function Editor({
     0,
   );
 
-  const insertTemplate = () => {
-    if (draft.category === 'PROFILE') {
-      patch({
-        content: draft.content.trim()
-          ? `${draft.content.replace(/\n+$/, '')}\n\n${CATEGORY_TEMPLATES.PROFILE}`
-          : CATEGORY_TEMPLATES.PROFILE,
-      });
-    } else if (draft.category === 'INTRO') {
-      const messages = parseIntroScript(
-        CATEGORY_TEMPLATES.INTRO,
-        draft.introCharacters,
-      );
-      patch({
-        introMessages: [...draft.introMessages, ...messages].slice(
-          0,
-          INTRO_MAX_MESSAGES,
-        ),
-      });
-      if (introMode === 'text') {
-        setScript(
-          formatIntroScript(
-            [...draft.introMessages, ...messages],
-            draft.introCharacters,
-          ),
-        );
+  const templateKind: TemplateKind | null =
+    draft.category === 'PLOT'
+      ? 'PLOT'
+      : draft.category === 'PROFILE'
+        ? 'PROFILE'
+        : null;
+
+  const openTemplates = async () => {
+    if (!templatesRef.current) {
+      const data = await loadTemplates();
+      templatesRef.current = data;
+      setTemplates(data);
+    }
+    setTemplateOpen(true);
+  };
+
+  const updateTemplates = (kind: TemplateKind, list: TextTemplate[]) => {
+    const current = templatesRef.current;
+    if (!current) return;
+    const next: TemplateCollections = { ...current, [kind]: list };
+    templatesRef.current = next;
+    setTemplates(next);
+    void saveTemplates(next).catch(() =>
+      onToast('テンプレートの保存に失敗しました'),
+    );
+  };
+
+  const insertTemplateContent = (template: TextTemplate) => {
+    if (templateInsertingRef.current) return;
+    let target = templateTargetRef.current;
+    let insertAtStart = false;
+    if (!target || !target.el.isConnected) {
+      target = null;
+      // トークプロフィールは本文欄が挿入先（未選択なら本文の最初へ）
+      if (draft.category === 'PROFILE' && plainBodyRef.current) {
+        target = {
+          el: plainBodyRef.current,
+          setValue: (v) => patch({ content: v }),
+        };
+        insertAtStart = true;
       }
     }
-    onToast('テンプレートを挿入しました');
+    if (!target) {
+      onToast('挿入したい位置にカーソルを合わせてください');
+      return;
+    }
+    const { el, setValue } = target;
+    const hadCursor = el.selectionStart !== null;
+    templateInsertingRef.current = true;
+    void queueTextEdit(el, async () => {
+      try {
+        const committed = await commitComposition(el);
+        let start: number;
+        let end: number;
+        if (committed.wasComposing) {
+          // 未確定文字を確定させ、その直後へ挿入する
+          start = committed.compositionEnd;
+          end = committed.compositionEnd;
+        } else if (insertAtStart || !hadCursor) {
+          start = 0;
+          end = 0;
+        } else {
+          start = committed.selectionStart;
+          end = committed.selectionEnd;
+        }
+        const next =
+          committed.value.slice(0, start) +
+          template.content +
+          committed.value.slice(end);
+        setValue(next);
+        setTemplateOpen(false);
+        focusTextSelection(
+          el,
+          start + template.content.length,
+          start + template.content.length,
+        );
+        onToast('テンプレートを挿入しました');
+      } finally {
+        templateInsertingRef.current = false;
+      }
+    });
   };
 
   const clearBody = () => {
@@ -2518,7 +2904,14 @@ export default function Editor({
         onRequestDelete(draftRef.current);
       },
     };
-    if (draft.category === 'PLOT') return [share, limitsItem, deleteItem];
+    if (draft.category === 'PLOT') {
+      return [
+        { label: 'テンプレートを挿入', action: () => void openTemplates() },
+        share,
+        limitsItem,
+        deleteItem,
+      ];
+    }
     if (draft.category === 'LOREBOOK') {
       return [
         share,
@@ -2542,7 +2935,7 @@ export default function Editor({
     }
     const plainItems = [
       ...(draft.category === 'PROFILE'
-        ? [{ label: 'テンプレートを挿入', action: insertTemplate }]
+        ? [{ label: 'テンプレートを挿入', action: () => void openTemplates() }]
         : []),
       {
         label: 'タイトルごとコピー',
@@ -2983,6 +3376,9 @@ export default function Editor({
               <Section title="">
                 <div className="form-card">
                   <Field
+                        onTextFocus={(target) => {
+                          templateTargetRef.current = target;
+                        }}
                         label="題名"
                     value={draft.title}
                     limit={limits.plotTitleMax}
@@ -2990,6 +3386,9 @@ export default function Editor({
                     onChange={(v) => patch({ title: v })}
                   />
                   <Field
+                    onTextFocus={(target) => {
+                      templateTargetRef.current = target;
+                    }}
                     label="説明"
                     value={draft.description}
                     rows={8}
@@ -2998,6 +3397,9 @@ export default function Editor({
                     onChange={(v) => patch({ description: v })}
                   />
                   <Field
+                    onTextFocus={(target) => {
+                      templateTargetRef.current = target;
+                    }}
                     label="ナレーター"
                     value={draft.narrator}
                     rows={4}
@@ -3032,6 +3434,9 @@ export default function Editor({
                     }
                   >
                     <Field
+                            onTextFocus={(target) => {
+                              templateTargetRef.current = target;
+                            }}
                             label="名前"
                       value={ch.name}
                       limit={limits.plotCharNameMax}
@@ -3045,6 +3450,9 @@ export default function Editor({
                       }
                     />
                     <Field
+                      onTextFocus={(target) => {
+                        templateTargetRef.current = target;
+                      }}
                       label="プロフィール"
                       value={ch.detail}
                       rows={6}
@@ -3098,6 +3506,9 @@ export default function Editor({
                     }
                   >
                     <Field
+                            onTextFocus={(target) => {
+                              templateTargetRef.current = target;
+                            }}
                             label="名前"
                       value={tp.name}
                       limit={limits.talkProfileNameMax}
@@ -3111,6 +3522,9 @@ export default function Editor({
                       }
                     />
                     <Field
+                      onTextFocus={(target) => {
+                        templateTargetRef.current = target;
+                      }}
                       label="簡単な紹介"
                       value={tp.shortIntro}
                       rows={2}
@@ -3125,6 +3539,9 @@ export default function Editor({
                       }
                     />
                     <Field
+                      onTextFocus={(target) => {
+                        templateTargetRef.current = target;
+                      }}
                       label="説明"
                       value={tp.description}
                       rows={5}
@@ -3328,6 +3745,9 @@ export default function Editor({
               <Section title="">
                 <div className="form-card">
                   <Field
+                    onTextFocus={(target) => {
+                      templateTargetRef.current = target;
+                    }}
                     label="メモ"
                     value={draft.memo}
                     rows={4}
@@ -3384,6 +3804,7 @@ export default function Editor({
                   onCopy={() => copyField('紹介文', draft.publicIntro)}
                   onFocusTarget={(target) => {
                     formatTargetRef.current = target;
+                    templateTargetRef.current = target;
                     setFormatBarVisible(true);
                   }}
                   onBlurTarget={() => setFormatBarVisible(false)}
@@ -3435,6 +3856,7 @@ export default function Editor({
                             }
                             onFocusTarget={(target) => {
                               formatTargetRef.current = target;
+                              templateTargetRef.current = target;
                               setFormatBarVisible(true);
                             }}
                             onBlurTarget={() => setFormatBarVisible(false)}
@@ -3608,17 +4030,34 @@ export default function Editor({
             type="text"
             className="plain-title"
             value={draft.title}
+            {...compositionHandlers()}
             onChange={(e) => patch({ title: e.target.value })}
+            onFocus={(e) => {
+              const el = e.currentTarget;
+              templateTargetRef.current = {
+                el,
+                setValue: (v) => patch({ title: v }),
+              };
+            }}
           />
           <textarea
+            ref={plainBodyRef}
             className="plain-body"
             value={draft.content}
             placeholder="トークプロフィールの内容を入力（一覧に1行目が表示されます）"
             aria-label="内容"
+            {...compositionHandlers()}
             onChange={(e) => patch({ content: e.target.value })}
+            onFocus={(e) => {
+              const el = e.currentTarget;
+              templateTargetRef.current = {
+                el,
+                setValue: (v) => patch({ content: v }),
+              };
+            }}
           />
           {draft.content.trim() === '' && (
-            <button type="button" className="template-button" onClick={insertTemplate}>
+            <button type="button" className="template-button" onClick={() => void openTemplates()}>
               テンプレートを挿入
             </button>
           )}
@@ -4222,6 +4661,15 @@ export default function Editor({
         </Modal>
       )}
 
+      {templateOpen && templateKind && templates && (
+        <TemplateModal
+          templates={templates[templateKind]}
+          onChange={(list) => updateTemplates(templateKind, list)}
+          onInsert={insertTemplateContent}
+          onClose={() => setTemplateOpen(false)}
+          onToast={onToast}
+        />
+      )}
       {previewOpen && draft.category === 'PLOT' && (
         <PublicIntroPreview
           intro={draft.publicIntro}
