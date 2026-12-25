@@ -1001,3 +1001,132 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
 .plot-intro-title-box .char-count,
 .plot-intro-summary-foot .char-count { position: static; }
 .plain-memo-row { position: relative; }
+
+/* ---------- プロット内イントロチップの6点ハンドル ---------- */
+.intro-chip { padding: 12px 18px 12px 12px; gap: 6px; }
+.chip-drag {
+  touch-action: none; cursor: grab; padding: 6px 2px; margin: -6px 0;
+  display: inline-flex; align-items: center; opacity: 0.75;
+  user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+}
+.chip-drag:active { cursor: grabbing; }
+
+/* ---------- 単体イントロ編集（トーク風／テキスト） ---------- */
+.editor.intro-editor {
+  height: 100%; padding-bottom: 0; gap: 0;
+}
+.save-status.no-dot { margin-left: 0; }
+.standalone-intro {
+  flex: 1; min-height: 0;
+  display: flex; flex-direction: column;
+  margin: 0 -16px;
+}
+.standalone-intro-count {
+  margin: 10px 0 12px; text-align: center;
+  font-size: 17px; color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.standalone-intro-count.over { color: var(--danger); font-weight: 700; }
+.standalone-intro-over {
+  margin: -8px 0 10px; text-align: center;
+  color: var(--danger); font-size: 13px; font-weight: 600;
+}
+.editor-tabs.standalone-tabs { margin: 0; border-bottom: 1px solid var(--border); }
+.standalone-intro-note {
+  flex: none; margin: 0; padding: 12px 18px 2px;
+  color: var(--muted); font-size: 13.5px;
+}
+.standalone-intro .situation-messages { padding: 18px 16px 22px; }
+.standalone-intro .chat-empty { white-space: pre-line; line-height: 1.8; }
+
+/* 下部パネル: チップ列スクロール＋追加/編集固定 */
+.standalone-chip-bar {
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px 0 12px;
+  border-bottom: 1px solid var(--border);
+}
+.standalone-chip-scroll {
+  flex: 1; min-width: 0;
+  display: flex; gap: 10px; overflow-x: auto; scrollbar-width: none;
+  -webkit-overflow-scrolling: touch; padding: 2px;
+}
+.standalone-chip-scroll::-webkit-scrollbar { display: none; }
+.standalone-speaker-chip,
+.standalone-chip-action {
+  flex: none; display: inline-flex; align-items: center; gap: 7px;
+  border: 1px solid var(--border); background: transparent;
+  color: var(--text); border-radius: 12px;
+  padding: 11px 18px; font-size: 16px; white-space: nowrap;
+  position: relative;
+}
+.standalone-speaker-chip:hover:not(:disabled),
+.standalone-chip-action:hover:not(:disabled) { background: var(--surface-variant); }
+.standalone-speaker-chip.active {
+  border-color: var(--primary);
+  box-shadow: inset 0 0 0 1px var(--primary);
+}
+.standalone-speaker-chip.active::after {
+  content: ''; position: absolute; left: 22%; right: 22%; bottom: -7px;
+  height: 3px; border-radius: 999px; background: var(--text);
+}
+.standalone-chip-action:disabled { opacity: 0.45; }
+.standalone-edit-mark { font-weight: 700; letter-spacing: -0.18em; font-size: 14px; }
+.standalone-user-note {
+  margin: 0; color: var(--muted); font-size: 13.5px; line-height: 1.55;
+}
+.standalone-panel .situation-input-actions { align-items: flex-end; }
+.standalone-text-actions { min-height: 54px; }
+
+/* テキスト形式 */
+.standalone-script-wrap {
+  flex: 1; min-height: 0; position: relative;
+  display: flex; flex-direction: column;
+}
+.standalone-script {
+  flex: 1; min-height: 0; width: 100%;
+  border: none !important; background: transparent !important;
+  border-radius: 0 !important; resize: none;
+  padding: 20px 18px 64px !important;
+  font-size: 17px; line-height: 1.9; color: var(--text);
+}
+.standalone-script:focus-visible { outline: none; }
+.standalone-script::placeholder { color: var(--muted); opacity: 0.65; }
+.standalone-script-copy {
+  position: absolute; left: 12px; bottom: 12px; color: var(--text);
+}
+
+/* ダイアログ内フォーム・キャラ編集リスト */
+.dialog-field { display: flex; flex-direction: column; gap: 8px; font-size: 14.5px; }
+.dialog-field-count {
+  align-self: flex-end; color: var(--muted); font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+.dialog-field-count.inline { align-self: center; flex: none; }
+.intro-char-list { display: flex; flex-direction: column; gap: 4px; }
+.intro-char-row {
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px 4px; border-radius: 12px;
+}
+.intro-char-row.dragging {
+  position: relative; z-index: 5; background: var(--surface-variant);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35);
+}
+.intro-char-row.drag-over { outline: 2px dashed var(--primary); outline-offset: 2px; }
+.intro-char-drag {
+  touch-action: none; cursor: grab; padding: 10px 4px; color: var(--muted);
+  display: inline-flex; align-items: center;
+  user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+}
+.intro-char-drag:active { cursor: grabbing; }
+.intro-char-name {
+  flex: 1; min-width: 0; font-size: 16px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.intro-char-name-input { flex: 1; min-width: 0; padding: 8px 10px; }
+.intro-char-confirm,
+.intro-char-cancel {
+  flex: none; border: none; background: transparent;
+  color: var(--primary); font-weight: 600; padding: 8px 6px; font-size: 14.5px;
+}
+.intro-char-cancel { color: var(--muted); font-weight: 500; }
+.intro-char-confirm:disabled { opacity: 0.45; }
