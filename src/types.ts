@@ -6,7 +6,7 @@ export const CATEGORIES: { key: Category; label: string; fullTitle: string }[] =
   { key: 'PLOT', label: 'プロット', fullTitle: 'プロット' },
   { key: 'LOREBOOK', label: '設定集', fullTitle: '設定集' },
   { key: 'PROFILE', label: 'トークプロフィール', fullTitle: 'トークプロフィール' },
-  { key: 'INTRO', label: 'イントロ', fullTitle: 'イントロ' },
+  { key: 'INTRO', label: 'イントロ', fullTitle: 'ユーザーイントロ' },
 ];
 
 export function categoryFromName(raw: unknown): Category {

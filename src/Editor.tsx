@@ -81,7 +81,7 @@ const CATEGORY_META: Record<string, { color: string; title: string }> = {
   PLOT: { color: '#5B56C6', title: 'プロット' },
   LOREBOOK: { color: '#0F766E', title: '設定集' },
   PROFILE: { color: '#C95C3F', title: 'トークプロフィール' },
-  INTRO: { color: '#8B5CF6', title: 'イントロ' },
+  INTRO: { color: '#8B5CF6', title: 'ユーザーイントロ' },
 };
 
 interface EditorProps {
@@ -3229,17 +3229,10 @@ export default function Editor({
           <IconBack size={23} />
         </button>
         <div className="editor-head-title">
-          <span className="editor-cat">
-            {!isIntro && (
-              <span className="cat-dot" style={{ background: meta.color }} />
-            )}
-            {meta.title}
-          </span>
+          <span className="editor-cat">{meta.title}</span>
           {(!isPlain || isIntro) && (
             <span
-              className={`save-status${saveStatus === '保存済' ? ' saved' : ''}${
-                isIntro ? ' no-dot' : ''
-              }`}
+              className={`save-status${saveStatus === '保存済' ? ' saved' : ''}`}
             >
               <IconCheckCircle size={14} />
               {saveStatus}

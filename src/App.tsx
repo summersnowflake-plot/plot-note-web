@@ -2229,7 +2229,9 @@ export default function App() {
                     <span className="folder-name">{openFolder.name}</span>
                   </h1>
                 ) : (
-                  <h1>{categoryLabel}</h1>
+                  <h1 className={category === 'INTRO' ? 'long-title' : undefined}>
+                    {categoryLabel}
+                  </h1>
                 )}
                 <div className="header-actions">
                   <button
