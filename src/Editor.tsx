@@ -2931,7 +2931,15 @@ export default function Editor({
 
       {draft.category === 'PLOT' && (
         <>
-          <div className="editor-tabs" role="tablist" aria-label="プロット編集タブ">
+          <div
+            className={
+              plotTab === 'publicIntro'
+                ? 'editor-tabs with-preview'
+                : 'editor-tabs'
+            }
+            role="tablist"
+            aria-label="プロット編集タブ"
+          >
             <button
               type="button"
               role="tab"

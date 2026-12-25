@@ -836,17 +836,23 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
 .format-bar-spacer { height: 64px; }
 
 /* ---------- 紹介文プレビュー ---------- */
+/* 紹介文タブ表示中はプレビューボタンがタブ帯右側に重なるため、
+   右タブの内側にボタン分の右余白を確保して「紹介文」の文字を左へ寄せ、
+   ボタンに隠れないようにする。余白は画面が狭いほど大きく、広い画面では
+   0 になる（プロットタブ表示中はクラスが付かず見た目は変わらない） */
+.editor-tabs.with-preview .editor-tab:last-child {
+  padding-right: clamp(0px, calc(262px - 50vw), 104px);
+}
 .preview-float-button {
-  /* 編集ヘッダー（高さ約41px）直下の右上に固定。タブ帯の右側に重なるが
-     タブ文字は中央寄せのため操作を妨げない。
+  /* 編集ヘッダー（高さ約41px）直下の右上に固定。
      キーボード表示時の visual viewport のずれは JS 側で translate 補正する */
   position: fixed; z-index: 30;
   top: 46px;
-  right: max(14px, calc((100vw - 860px) / 2 + 14px));
-  padding: 7px 16px; border-radius: 999px;
+  right: max(10px, calc((100vw - 860px) / 2 + 10px));
+  padding: 5px 10px; border-radius: 999px;
   border: 1px solid var(--primary);
   background: var(--primary-container); color: var(--on-primary-container);
-  font-size: 13.5px; font-weight: 600;
+  font-size: 12.5px; line-height: 1.25; font-weight: 600;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
   will-change: transform;
 }
