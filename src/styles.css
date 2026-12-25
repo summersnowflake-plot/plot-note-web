@@ -905,3 +905,94 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
 }
 .situation-send:hover:not(:disabled) { background: var(--primary); filter: brightness(1.1); }
 .situation-send:disabled { background: var(--surface-high); color: var(--muted); opacity: 1; }
+
+/* ---------- フキダシ斜体（*テキスト*） ---------- */
+.bubble-em { font-style: italic; font-weight: 300; opacity: 0.72; }
+
+/* ---------- メッセージドラッグ並び替え ---------- */
+.situation-drag {
+  touch-action: none; cursor: grab; padding: 10px 2px;
+  user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+}
+.situation-drag:active { cursor: grabbing; }
+.situation-row.dragging {
+  position: relative; z-index: 5; opacity: 0.92;
+  filter: drop-shadow(0 8px 18px rgba(0, 0, 0, 0.35));
+}
+.situation-row.dragging .situation-bubble {
+  outline: 2px solid var(--primary); outline-offset: 2px;
+}
+.situation-row.drag-over .situation-bubble {
+  outline: 2px dashed var(--primary); outline-offset: 3px;
+}
+.situation-messages.inline {
+  flex: none; overflow: visible; padding: 14px 2px;
+}
+.situation-max-note { text-align: right; margin: 4px 0 0; }
+
+/* ---------- プロット内イントロ編集 ---------- */
+.plot-intro-head { padding-bottom: 8px; }
+.intro-chip-row {
+  display: flex; gap: 12px; overflow-x: auto; scrollbar-width: none;
+  padding: 14px 2px 6px; -webkit-overflow-scrolling: touch;
+}
+.intro-chip-row::-webkit-scrollbar { display: none; }
+.intro-chip-row.dragging { overflow: visible; }
+.intro-chip {
+  flex: none; display: inline-flex; align-items: center; gap: 8px;
+  border: none; border-radius: 999px; padding: 15px 22px;
+  background: var(--surface-high); color: var(--text);
+  font-size: 16.5px; white-space: nowrap;
+  user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+  touch-action: pan-x;
+}
+.intro-chip.active { background: #c9caff; color: #23204d; }
+.intro-chip.add { cursor: pointer; }
+.intro-chip.add:disabled { opacity: 0.45; }
+.intro-chip .chip-main {
+  border: none; background: transparent; padding: 0; color: inherit;
+  font-size: inherit; font-weight: 500; white-space: nowrap;
+}
+.intro-chip .chip-main:hover:not(:disabled) { background: transparent; }
+.intro-chip .chip-remove {
+  border: none; background: transparent; padding: 0 0 0 4px;
+  color: inherit; font-size: 18px; line-height: 1;
+}
+.intro-chip.dragging {
+  position: relative; z-index: 5; touch-action: none;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.4);
+  outline: 2px solid var(--primary); outline-offset: 2px;
+}
+.intro-chip.drag-over { outline: 2px dashed var(--primary); outline-offset: 3px; }
+.intro-chip-note { margin: 2px 0 4px; color: var(--muted); font-size: 13.5px; }
+
+.plot-intro-card {
+  display: flex; flex-direction: column; gap: 18px;
+  background: var(--surface-container);
+  border: 1px solid var(--border); border-radius: 22px;
+  padding: 20px 18px;
+}
+.plot-intro-field { display: flex; flex-direction: column; gap: 8px; }
+.plot-intro-title-box {
+  display: flex; align-items: center; gap: 10px;
+  background: var(--bg); border: 1px solid var(--border);
+  border-radius: 14px; padding: 6px 10px 6px 16px;
+}
+.plot-intro-title-box input {
+  flex: 1; min-width: 0; border: none; background: transparent;
+  padding: 12px 0; font-size: 16px; color: var(--text);
+}
+.plot-intro-title-box input:focus-visible { outline: none; }
+.plot-intro-summary-box {
+  display: flex; flex-direction: column;
+  background: var(--bg); border: 1px solid var(--border);
+  border-radius: 14px; padding: 8px 12px;
+}
+.plot-intro-summary-box textarea {
+  border: none; background: transparent; resize: none;
+  padding: 8px 4px; font-size: 16px; line-height: 1.65; color: var(--text);
+}
+.plot-intro-summary-box textarea:focus-visible { outline: none; }
+.plot-intro-summary-foot {
+  display: flex; align-items: center; justify-content: space-between;
+}

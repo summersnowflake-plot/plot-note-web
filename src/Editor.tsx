@@ -1,4 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  forwardRef,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import {
   buildSafeFileName,
   effectiveIntroMessages,
@@ -286,146 +294,6 @@ const userSpeaker: SpeakerOption = {
   name: 'ユーザー',
 };
 
-/** 状況例・イントロ共通のチャット形式編集（話者タブ＋入力欄＋送信） */
-function ChatComposer({
-  messages,
-  speakers,
-  maxMessages,
-  onChange,
-}: {
-  messages: SituationMessage[];
-  speakers: SpeakerOption[];
-  maxMessages?: number;
-  onChange: (messages: SituationMessage[]) => void;
-}) {
-  const [speakerKey, setSpeakerKey] = useState<string>(
-    speakers.find((s) => s.role === 'CHARACTER')?.key ?? speakers[0]?.key ?? 'NARRATOR',
-  );
-  const [input, setInput] = useState('');
-  const speaker =
-    speakers.find((s) => s.key === speakerKey) ?? speakers[0] ?? narratorSpeaker;
-  const atMax = maxMessages !== undefined && messages.length >= maxMessages;
-
-  const send = () => {
-    const text = input.trim();
-    if (!text || atMax) return;
-    onChange([
-      ...messages,
-      {
-        ...blankMessage(speaker.role),
-        speakerId: speaker.speakerId,
-        speakerName: speaker.role === 'CHARACTER' ? speaker.name : '',
-        text,
-      },
-    ]);
-    setInput('');
-  };
-
-  return (
-    <div className="chat-composer">
-      <div className="chat-messages">
-        {messages.length === 0 ? (
-          <p className="chat-empty">下の入力欄からメッセージを追加できます</p>
-        ) : (
-          messages.map((m, idx) => (
-            <div
-              className={`chat-row role-${m.role.toLowerCase()}`}
-              key={m.id}
-            >
-              <span className="chat-speaker">
-                {m.role === 'NARRATOR'
-                  ? 'ナレーター'
-                  : m.role === 'USER'
-                    ? 'ユーザー'
-                    : m.speakerName.trim() || 'キャラクター'}
-              </span>
-              <span className="chat-bubble">
-                <textarea
-                  value={m.text}
-                  rows={Math.min(6, Math.max(1, m.text.split('\n').length))}
-                  aria-label="メッセージ"
-                  onChange={(e) =>
-                    onChange(
-                      messages.map((mm, i) =>
-                        i === idx ? { ...mm, text: e.target.value } : mm,
-                      ),
-                    )
-                  }
-                />
-                <button
-                  type="button"
-                  className="icon-button chat-delete"
-                  aria-label="メッセージを削除"
-                  onClick={() => onChange(messages.filter((_, i) => i !== idx))}
-                >
-                  <IconClose size={15} />
-                </button>
-              </span>
-            </div>
-          ))
-        )}
-      </div>
-      <div className="speaker-tabs" role="tablist" aria-label="話者">
-        {speakers.map((s) => (
-          <button
-            key={s.key}
-            type="button"
-            role="tab"
-            aria-selected={speaker.key === s.key}
-            className={speaker.key === s.key ? 'speaker-tab active' : 'speaker-tab'}
-            onClick={() => setSpeakerKey(s.key)}
-          >
-            {s.name}
-          </button>
-        ))}
-      </div>
-      <div className="chat-input-row">
-        <input
-          type="text"
-          value={input}
-          placeholder={`${speaker.name}のメッセージを入力`}
-          aria-label="メッセージ入力"
-          onChange={(e) => setInput(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.nativeEvent.isComposing) send();
-          }}
-        />
-        <button
-          type="button"
-          className="insert-chip"
-          onClick={() => setInput((v) => `${v}{{user}}`)}
-        >
-          {'{{user}}'}
-        </button>
-        <button
-          type="button"
-          className="insert-chip"
-          aria-label="アスタリスクで囲む"
-          onClick={() =>
-            setInput((v) => (v.trim() ? `*${v.replace(/^\*+|\*+$/g, '')}*` : '*'))
-          }
-        >
-          *
-        </button>
-        <button
-          type="button"
-          className="send-button"
-          aria-label="送信"
-          disabled={!input.trim() || atMax}
-          onClick={send}
-        >
-          <IconSend size={19} />
-        </button>
-      </div>
-      {maxMessages !== undefined && (
-        <p className="hint">
-          {messages.length} / {maxMessages}件
-        </p>
-      )}
-    </div>
-  );
-}
-
 /** キーボード表示分だけ下端を持ち上げるためのオフセット（visualViewport追従） */
 function useKeyboardInset(enabled: boolean): number {
   const [inset, setInset] = useState(0);
@@ -453,36 +321,65 @@ function useKeyboardInset(enabled: boolean): number {
   return inset;
 }
 
+/** *テキスト* を斜体＋薄字で表示する（表示のみ変換、元テキストは保持） */
+function renderBubbleText(text: string): ReactNode {
+  const parts: ReactNode[] = [];
+  const re = /\*([^*\n]+(?:\n[^*\n]+)*)\*/g;
+  let last = 0;
+  let match: RegExpExecArray | null;
+  let key = 0;
+  while ((match = re.exec(text)) !== null) {
+    if (match.index > last) parts.push(text.slice(last, match.index));
+    parts.push(
+      <em className="bubble-em" key={key++}>
+        {match[1]}
+      </em>,
+    );
+    last = match.index + match[0].length;
+  }
+  if (last < text.length) parts.push(text.slice(last));
+  return parts.length > 0 ? parts : text;
+}
+
+interface MessageChatHandle {
+  /** 入力欄の未送信下書きを反映したメッセージ一覧を返す */
+  flush: () => SituationMessage[];
+}
+
 /**
- * 状況例の全画面編集（アプリ版仕様）。
+ * 状況例・プロット内イントロ・単体イントロ共通のチャット編集。
  * フキダシ長押しコピー、編集/削除ボタン（削除は確認あり）、
- * 話者タブ＋{{user}}/*挿入＋送信の下部パネル。
- * 文字数は状況例1〜5の合算（otherTotal＋編集中の下書き含む）。
+ * ドラッグハンドルでの並び替え、話者タブ＋{{user}}/*挿入＋送信の下部パネル。
+ * Enterは改行（送信は↑ボタンのみ）。
  */
-function SituationEditor({
-  title,
-  example,
-  otherTotal,
-  limit,
-  speakers,
-  onChange,
-  onClose,
-  onConfirm,
-  onToast,
-}: {
-  title: string;
-  example: SituationExample;
-  /** 他の状況例の文字数合計 */
-  otherTotal: number;
-  limit: number;
-  speakers: SpeakerOption[];
-  onChange: (example: SituationExample) => void;
-  onClose: () => void;
-  onConfirm: (example: SituationExample) => void;
-  onToast: (message: string) => void;
-}) {
+const MessageChat = forwardRef<
+  MessageChatHandle,
+  {
+    messages: SituationMessage[];
+    speakers: SpeakerOption[];
+    maxMessages?: number;
+    headerExtra?: ReactNode;
+    inline?: boolean;
+    onChange: (messages: SituationMessage[]) => void;
+    onToast: (message: string) => void;
+    /** 入力中下書きによる文字数の増減（カウント表示用） */
+    onDraftDelta?: (delta: number) => void;
+  }
+>(function MessageChat(
+  {
+    messages: rawMessages,
+    speakers,
+    maxMessages,
+    headerExtra,
+    inline,
+    onChange,
+    onToast,
+    onDraftDelta,
+  },
+  ref,
+) {
   // 空テキストのメッセージは表示しない（旧データの空フキダシ対策）
-  const messages = example.messages.filter((m) => m.text.trim());
+  const messages = rawMessages.filter((m) => m.text.trim());
   const [speakerKey, setSpeakerKey] = useState<string>(
     speakers.find((s) => s.role === 'CHARACTER')?.key ??
       speakers[0]?.key ??
@@ -493,22 +390,31 @@ function SituationEditor({
   const [deleteIndex, setDeleteIndex] = useState<number | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const messagesRef = useRef<HTMLDivElement | null>(null);
-  const keyboardInset = useKeyboardInset(true);
 
   const speaker =
     speakers.find((s) => s.key === speakerKey) ?? speakers[0] ?? narratorSpeaker;
+  const atMax = maxMessages !== undefined && messages.length >= maxMessages;
 
-  const messagesTotal = messages.reduce((sum, m) => sum + m.text.length, 0);
   const inputDelta =
     editingIndex !== null && messages[editingIndex]
       ? input.length - messages[editingIndex].text.length
       : input.length;
-  const totalChars = otherTotal + messagesTotal + inputDelta;
+  const draftDeltaRef = useRef(onDraftDelta);
+  draftDeltaRef.current = onDraftDelta;
+  useEffect(() => {
+    draftDeltaRef.current?.(inputDelta);
+  }, [inputDelta]);
+  useEffect(
+    () => () => {
+      draftDeltaRef.current?.(0);
+    },
+    [],
+  );
 
   useEffect(() => {
     const el = messagesRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [messages.length]);
+    if (el && !inline) el.scrollTop = el.scrollHeight;
+  }, [messages.length, inline]);
 
   const focusInput = (atEnd = true) => {
     requestAnimationFrame(() => {
@@ -551,19 +457,31 @@ function SituationEditor({
     text: input.trim(),
   });
 
+  const appliedMessages = (): SituationMessage[] => {
+    if (!input.trim()) return messages;
+    if (editingIndex !== null && messages[editingIndex]) {
+      return messages.map((m, i) =>
+        i === editingIndex ? buildMessage(m) : m,
+      );
+    }
+    if (atMax) return messages;
+    return [...messages, buildMessage()];
+  };
+
+  useImperativeHandle(ref, () => ({
+    flush: () => {
+      const next = appliedMessages();
+      setInput('');
+      setEditingIndex(null);
+      return next;
+    },
+  }));
+
   const send = () => {
     if (!input.trim()) return;
-    if (editingIndex !== null && messages[editingIndex]) {
-      onChange({
-        ...example,
-        messages: messages.map((m, i) =>
-          i === editingIndex ? buildMessage(m) : m,
-        ),
-      });
-      setEditingIndex(null);
-    } else {
-      onChange({ ...example, messages: [...messages, buildMessage()] });
-    }
+    if (editingIndex === null && atMax) return;
+    onChange(appliedMessages());
+    setEditingIndex(null);
     setInput('');
     focusInput();
   };
@@ -574,7 +492,10 @@ function SituationEditor({
     const match =
       m.role === 'CHARACTER'
         ? (speakers.find(
-            (s) => s.role === 'CHARACTER' && s.speakerId && s.speakerId === m.speakerId,
+            (s) =>
+              s.role === 'CHARACTER' &&
+              s.speakerId &&
+              s.speakerId === m.speakerId,
           ) ??
           speakers.find(
             (s) => s.role === 'CHARACTER' && s.name === m.speakerName.trim(),
@@ -595,10 +516,7 @@ function SituationEditor({
 
   const confirmDelete = () => {
     if (deleteIndex === null) return;
-    onChange({
-      ...example,
-      messages: messages.filter((_, i) => i !== deleteIndex),
-    });
+    onChange(messages.filter((_, i) => i !== deleteIndex));
     if (editingIndex === deleteIndex) {
       setEditingIndex(null);
       setInput('');
@@ -606,24 +524,6 @@ function SituationEditor({
       setEditingIndex(editingIndex - 1);
     }
     setDeleteIndex(null);
-  };
-
-  const handleConfirm = () => {
-    // 入力欄に未送信の下書きがあれば反映してから確定する
-    if (input.trim()) {
-      if (editingIndex !== null && messages[editingIndex]) {
-        onConfirm({
-          ...example,
-          messages: messages.map((m, i) =>
-            i === editingIndex ? buildMessage(m) : m,
-          ),
-        });
-        return;
-      }
-      onConfirm({ ...example, messages: [...messages, buildMessage()] });
-      return;
-    }
-    onConfirm(example);
   };
 
   // フキダシ長押しコピー
@@ -672,6 +572,69 @@ function SituationEditor({
     },
   });
 
+  // ドラッグハンドルでの並び替え（Pointer Events、タッチ/マウス両対応）
+  const [drag, setDrag] = useState<{
+    from: number;
+    over: number;
+    dy: number;
+    startY: number;
+    pointerId: number;
+  } | null>(null);
+
+  const dragHandlers = (idx: number) => ({
+    onPointerDown: (e: React.PointerEvent<HTMLElement>) => {
+      if (e.button !== undefined && e.button !== 0) return;
+      e.preventDefault();
+      e.currentTarget.setPointerCapture(e.pointerId);
+      setDrag({
+        from: idx,
+        over: idx,
+        dy: 0,
+        startY: e.clientY,
+        pointerId: e.pointerId,
+      });
+    },
+    onPointerMove: (e: React.PointerEvent<HTMLElement>) => {
+      if (!drag || drag.pointerId !== e.pointerId) return;
+      const container = messagesRef.current;
+      let over = drag.from;
+      if (container) {
+        const rows = container.querySelectorAll<HTMLElement>('[data-msg-index]');
+        rows.forEach((row) => {
+          const rect = row.getBoundingClientRect();
+          const mid = rect.top + rect.height / 2;
+          const rowIndex = Number(row.dataset.msgIndex);
+          if (e.clientY > mid && rowIndex > over) over = rowIndex;
+          if (e.clientY < mid && rowIndex < over) over = rowIndex;
+        });
+        // 端付近では自動スクロール
+        const cRect = container.getBoundingClientRect();
+        if (e.clientY < cRect.top + 48) container.scrollTop -= 12;
+        else if (e.clientY > cRect.bottom - 48) container.scrollTop += 12;
+      }
+      setDrag({ ...drag, over, dy: e.clientY - drag.startY });
+    },
+    onPointerUp: (e: React.PointerEvent<HTMLElement>) => {
+      if (!drag || drag.pointerId !== e.pointerId) return;
+      const { from, over } = drag;
+      setDrag(null);
+      if (over !== from) {
+        const next = [...messages];
+        const [moved] = next.splice(from, 1);
+        next.splice(over, 0, moved);
+        onChange(next);
+        if (editingIndex !== null) {
+          if (editingIndex === from) setEditingIndex(over);
+          else if (from < editingIndex && over >= editingIndex)
+            setEditingIndex(editingIndex - 1);
+          else if (from > editingIndex && over <= editingIndex)
+            setEditingIndex(editingIndex + 1);
+        }
+      }
+    },
+    onPointerCancel: () => setDrag(null),
+  });
+
   const speakerLabel = (m: SituationMessage): string => {
     if (m.role === 'CHARACTER') {
       const match = speakers.find(
@@ -686,49 +649,21 @@ function SituationEditor({
   };
 
   return (
-    <div
-      className="fullscreen-editor situation-editor"
-      role="dialog"
-      aria-label="状況例編集"
-      style={{ bottom: keyboardInset }}
-    >
-      <div className="situation-head">
-        <div className="situation-head-row">
-          <button
-            type="button"
-            className="icon-button"
-            aria-label="閉じる"
-            onClick={onClose}
-          >
-            <IconClose size={26} />
-          </button>
-          <strong>{title}</strong>
-          <button
-            type="button"
-            className="situation-confirm"
-            onClick={handleConfirm}
-          >
-            確認
-          </button>
-        </div>
-        <p className="situation-head-note">フキダシを長押しでコピー</p>
-        <p
-          className={
-            totalChars > limit
-              ? 'situation-head-count over'
-              : 'situation-head-count'
-          }
-        >
-          {fmt(totalChars)}/{fmt(limit)}字
-        </p>
-      </div>
-
-      <div className="situation-messages" ref={messagesRef}>
+    <>
+      <div
+        className={
+          inline ? 'situation-messages inline' : 'situation-messages'
+        }
+        ref={messagesRef}
+      >
+        {headerExtra}
         {messages.length === 0 ? (
           <p className="chat-empty">下の入力欄からメッセージを追加できます</p>
         ) : (
           messages.map((m, idx) => {
             const isUser = m.role === 'USER';
+            const isDragging = drag?.from === idx;
+            const isOver = drag !== null && drag.over === idx && drag.from !== idx;
             const actions = (
               <span className="situation-actions">
                 <button
@@ -755,10 +690,22 @@ function SituationEditor({
               <div
                 className={`situation-row role-${m.role.toLowerCase()}${
                   editingIndex === idx ? ' editing' : ''
-                }`}
+                }${isDragging ? ' dragging' : ''}${isOver ? ' drag-over' : ''}`}
                 key={m.id}
+                data-msg-index={idx}
+                style={
+                  isDragging
+                    ? { transform: `translateY(${drag.dy}px)` }
+                    : undefined
+                }
               >
-                <span className="situation-drag" aria-hidden="true">
+                <span
+                  className="situation-drag"
+                  role="button"
+                  aria-label="ドラッグして並び替え"
+                  title="ドラッグして並び替え"
+                  {...dragHandlers(idx)}
+                >
                   <IconDragDots size={20} />
                 </span>
                 {isUser && actions}
@@ -774,11 +721,16 @@ function SituationEditor({
                     {...longPressHandlers(m.text)}
                   >
                     {m.role === 'NARRATOR' && (
-                      <span className="situation-narrator-mark" aria-hidden="true">
+                      <span
+                        className="situation-narrator-mark"
+                        aria-hidden="true"
+                      >
                         ≡
                       </span>
                     )}
-                    <span className="situation-bubble-text">{m.text}</span>
+                    <span className="situation-bubble-text">
+                      {renderBubbleText(m.text)}
+                    </span>
                   </span>
                 </span>
                 {!isUser && actions}
@@ -828,12 +780,6 @@ function SituationEditor({
           placeholder={`${speaker.name}のメッセージを入力`}
           aria-label="メッセージ入力"
           onChange={(e) => setInput(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-              e.preventDefault();
-              send();
-            }
-          }}
         />
         <div className="situation-input-actions">
           <button
@@ -860,13 +806,18 @@ function SituationEditor({
             className="situation-send"
             aria-label={editingIndex !== null ? '編集を反映' : '送信'}
             title={editingIndex !== null ? '編集を反映' : '送信'}
-            disabled={!input.trim()}
+            disabled={!input.trim() || (editingIndex === null && atMax)}
             onMouseDown={(e) => e.preventDefault()}
             onClick={send}
           >
             <IconSend size={21} />
           </button>
         </div>
+        {maxMessages !== undefined && (
+          <p className="hint situation-max-note">
+            {messages.length} / {maxMessages}件
+          </p>
+        )}
       </div>
 
       {deleteIndex !== null && (
@@ -876,7 +827,484 @@ function SituationEditor({
             <button type="button" onClick={() => setDeleteIndex(null)}>
               いいえ
             </button>
-            <button type="button" className="primary danger" onClick={confirmDelete}>
+            <button
+              type="button"
+              className="primary danger"
+              onClick={confirmDelete}
+            >
+              はい
+            </button>
+          </div>
+        </Modal>
+      )}
+    </>
+  );
+});
+
+/**
+ * 状況例の全画面編集（アプリ版仕様）。
+ * 文字数は状況例1〜5の合算（otherTotal＋編集中の下書き含む）。
+ */
+function SituationEditor({
+  title,
+  example,
+  otherTotal,
+  limit,
+  speakers,
+  onChange,
+  onClose,
+  onConfirm,
+  onToast,
+}: {
+  title: string;
+  example: SituationExample;
+  /** 他の状況例の文字数合計 */
+  otherTotal: number;
+  limit: number;
+  speakers: SpeakerOption[];
+  onChange: (example: SituationExample) => void;
+  onClose: () => void;
+  onConfirm: (example: SituationExample) => void;
+  onToast: (message: string) => void;
+}) {
+  const chatRef = useRef<MessageChatHandle | null>(null);
+  const [draftDelta, setDraftDelta] = useState(0);
+  const keyboardInset = useKeyboardInset(true);
+  const messagesTotal = example.messages
+    .filter((m) => m.text.trim())
+    .reduce((sum, m) => sum + m.text.length, 0);
+  const totalChars = otherTotal + messagesTotal + draftDelta;
+
+  return (
+    <div
+      className="fullscreen-editor situation-editor"
+      role="dialog"
+      aria-label="状況例編集"
+      style={{ bottom: keyboardInset }}
+    >
+      <div className="situation-head">
+        <div className="situation-head-row">
+          <button
+            type="button"
+            className="icon-button"
+            aria-label="閉じる"
+            onClick={onClose}
+          >
+            <IconClose size={26} />
+          </button>
+          <strong>{title}</strong>
+          <button
+            type="button"
+            className="situation-confirm"
+            onClick={() =>
+              onConfirm({
+                ...example,
+                messages: chatRef.current?.flush() ?? example.messages,
+              })
+            }
+          >
+            確認
+          </button>
+        </div>
+        <p className="situation-head-note">フキダシを長押しでコピー</p>
+        <p
+          className={
+            totalChars > limit
+              ? 'situation-head-count over'
+              : 'situation-head-count'
+          }
+        >
+          {fmt(totalChars)}/{fmt(limit)}字
+        </p>
+      </div>
+
+      <MessageChat
+        ref={chatRef}
+        messages={example.messages}
+        speakers={speakers}
+        onChange={(messages) => onChange({ ...example, messages })}
+        onToast={onToast}
+        onDraftDelta={setDraftDelta}
+      />
+    </div>
+  );
+}
+
+/**
+ * プロット内イントロの全画面編集（アプリ版仕様）。
+ * 上部チップ（長押しドラッグで並び替え、×は確認あり）、
+ * タイトル/紹介文カード、文字数は各イントロ毎（合算しない）。
+ */
+function PlotIntroEditor({
+  intros,
+  selectedId,
+  limits,
+  speakers,
+  onChange,
+  onClose,
+  onConfirm,
+  onToast,
+  copyField,
+}: {
+  intros: PlotIntro[];
+  selectedId: string;
+  limits: CharLimits;
+  speakers: SpeakerOption[];
+  onChange: (intros: PlotIntro[], selectedId: string) => void;
+  onClose: () => void;
+  onConfirm: (intros: PlotIntro[]) => void;
+  onToast: (message: string) => void;
+  copyField: (label: string, value: string) => void;
+}) {
+  const chatRef = useRef<MessageChatHandle | null>(null);
+  const chipRowRef = useRef<HTMLDivElement | null>(null);
+  const [draftDelta, setDraftDelta] = useState(0);
+  const [deleteChipId, setDeleteChipId] = useState<string | null>(null);
+  const keyboardInset = useKeyboardInset(true);
+
+  const selected = intros.find((i) => i.id === selectedId) ?? intros[0];
+  if (!selected) return null;
+
+  const flushSelected = (list: PlotIntro[]): PlotIntro[] => {
+    const flushed = chatRef.current?.flush();
+    if (!flushed) return list;
+    return list.map((i) =>
+      i.id === selected.id ? { ...i, messages: flushed } : i,
+    );
+  };
+
+  const updateSelected = (p: Partial<PlotIntro>) =>
+    onChange(
+      intros.map((i) => (i.id === selected.id ? { ...i, ...p } : i)),
+      selected.id,
+    );
+
+  const switchTo = (id: string) => {
+    if (id === selected.id) return;
+    onChange(flushSelected(intros), id);
+  };
+
+  const addIntro = () => {
+    if (intros.length >= PLOT_MAX_INTROS) return;
+    const blank = blankPlotIntro();
+    onChange([...flushSelected(intros), blank], blank.id);
+  };
+
+  const confirmDeleteChip = () => {
+    if (!deleteChipId) return;
+    const idx = intros.findIndex((i) => i.id === deleteChipId);
+    const next = intros.filter((i) => i.id !== deleteChipId);
+    setDeleteChipId(null);
+    if (next.length === 0) {
+      onConfirm([]);
+      return;
+    }
+    const nextSelected =
+      deleteChipId === selected.id
+        ? next[Math.min(idx, next.length - 1)].id
+        : selected.id;
+    onChange(
+      deleteChipId === selected.id ? next : flushSelected(next),
+      nextSelected,
+    );
+  };
+
+  // チップ長押しドラッグ並び替え
+  const [chipDrag, setChipDrag] = useState<{
+    from: number;
+    over: number;
+    dx: number;
+    startX: number;
+    pointerId: number;
+  } | null>(null);
+  const chipPress = useRef<{
+    index: number;
+    startX: number;
+    startY: number;
+    pointerId: number;
+    timer: number | null;
+    dragged: boolean;
+  } | null>(null);
+  const suppressChipClick = useRef(false);
+
+  const chipHandlers = (idx: number) => ({
+    onPointerDown: (e: React.PointerEvent<HTMLElement>) => {
+      if (e.button !== undefined && e.button !== 0) return;
+      const el = e.currentTarget;
+      const timer = window.setTimeout(() => {
+        if (!chipPress.current) return;
+        chipPress.current.dragged = true;
+        suppressChipClick.current = true;
+        try {
+          el.setPointerCapture(e.pointerId);
+        } catch {
+          /* noop */
+        }
+        setChipDrag({
+          from: idx,
+          over: idx,
+          dx: 0,
+          startX: e.clientX,
+          pointerId: e.pointerId,
+        });
+      }, 450);
+      chipPress.current = {
+        index: idx,
+        startX: e.clientX,
+        startY: e.clientY,
+        pointerId: e.pointerId,
+        timer,
+        dragged: false,
+      };
+    },
+    onPointerMove: (e: React.PointerEvent<HTMLElement>) => {
+      const press = chipPress.current;
+      if (press && !press.dragged) {
+        if (Math.hypot(e.clientX - press.startX, e.clientY - press.startY) > 10) {
+          if (press.timer !== null) window.clearTimeout(press.timer);
+          chipPress.current = null;
+        }
+        return;
+      }
+      if (!chipDrag || chipDrag.pointerId !== e.pointerId) return;
+      const row = chipRowRef.current;
+      let over = chipDrag.from;
+      if (row) {
+        const chips = row.querySelectorAll<HTMLElement>('[data-chip-index]');
+        chips.forEach((chip) => {
+          const rect = chip.getBoundingClientRect();
+          const mid = rect.left + rect.width / 2;
+          const chipIndex = Number(chip.dataset.chipIndex);
+          if (e.clientX > mid && chipIndex > over) over = chipIndex;
+          if (e.clientX < mid && chipIndex < over) over = chipIndex;
+        });
+      }
+      setChipDrag({ ...chipDrag, over, dx: e.clientX - chipDrag.startX });
+    },
+    onPointerUp: (e: React.PointerEvent<HTMLElement>) => {
+      const press = chipPress.current;
+      if (press?.timer !== null && press?.timer !== undefined) {
+        window.clearTimeout(press.timer);
+      }
+      chipPress.current = null;
+      if (chipDrag && chipDrag.pointerId === e.pointerId) {
+        const { from, over } = chipDrag;
+        setChipDrag(null);
+        if (over !== from) {
+          const flushed = flushSelected(intros);
+          const next = [...flushed];
+          const [moved] = next.splice(from, 1);
+          next.splice(over, 0, moved);
+          onChange(next, selected.id);
+        }
+      }
+    },
+    onPointerCancel: () => {
+      if (chipPress.current?.timer != null) {
+        window.clearTimeout(chipPress.current.timer);
+      }
+      chipPress.current = null;
+      setChipDrag(null);
+    },
+  });
+
+  const messagesTotal = selected.messages
+    .filter((m) => m.text.trim())
+    .reduce((sum, m) => sum + m.text.length, 0);
+  const totalChars = messagesTotal + draftDelta;
+  const limit = limits.plotIntroTotalMax;
+
+  const headerExtra = (
+    <>
+      <div className="plot-intro-card">
+        <label className="plot-intro-field">
+          <span className="field-label">
+            <span>
+              <span className="required-mark">＊</span>タイトル
+            </span>
+          </span>
+          <span className="plot-intro-title-box">
+            <input
+              type="text"
+              value={selected.title}
+              aria-label="タイトル"
+              onChange={(e) => updateSelected({ title: e.target.value })}
+            />
+            <span
+              className={
+                selected.title.length > limits.plotIntroTitleMax
+                  ? 'char-count over'
+                  : 'char-count'
+              }
+            >
+              {selected.title.length}/{limits.plotIntroTitleMax}
+            </span>
+            <button
+              type="button"
+              className="icon-button field-copy"
+              aria-label="「タイトル」をコピー"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => copyField('タイトル', selected.title)}
+            >
+              <IconCopy size={19} />
+            </button>
+          </span>
+        </label>
+        <label className="plot-intro-field">
+          <span className="field-label">
+            <span>紹介文</span>
+          </span>
+          <span className="plot-intro-summary-box">
+            <textarea
+              value={selected.summary}
+              rows={4}
+              aria-label="紹介文"
+              onChange={(e) => updateSelected({ summary: e.target.value })}
+            />
+            <span className="plot-intro-summary-foot">
+              <button
+                type="button"
+                className="icon-button field-copy"
+                aria-label="「紹介文」をコピー"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => copyField('紹介文', selected.summary)}
+              >
+                <IconCopy size={19} />
+              </button>
+              <span
+                className={
+                  selected.summary.length > limits.plotIntroSummaryMax
+                    ? 'char-count over'
+                    : 'char-count'
+                }
+              >
+                {selected.summary.length}/{limits.plotIntroSummaryMax}
+              </span>
+            </span>
+          </span>
+        </label>
+      </div>
+      <p
+        className={
+          totalChars > limit
+            ? 'situation-head-count over'
+            : 'situation-head-count'
+        }
+      >
+        {fmt(totalChars)}/{fmt(limit)}字
+      </p>
+      <p className="situation-head-note">フキダシを長押しでコピー</p>
+    </>
+  );
+
+  return (
+    <div
+      className="fullscreen-editor situation-editor"
+      role="dialog"
+      aria-label="イントロ編集"
+      style={{ bottom: keyboardInset }}
+    >
+      <div className="situation-head plot-intro-head">
+        <div className="situation-head-row">
+          <button
+            type="button"
+            className="icon-button"
+            aria-label="閉じる"
+            onClick={onClose}
+          >
+            <IconClose size={26} />
+          </button>
+          <strong>イントロ</strong>
+          <button
+            type="button"
+            className="situation-confirm"
+            onClick={() => onConfirm(flushSelected(intros))}
+          >
+            確認
+          </button>
+        </div>
+        <div
+          className={chipDrag ? 'intro-chip-row dragging' : 'intro-chip-row'}
+          ref={chipRowRef}
+        >
+          {intros.map((intro, i) => {
+            const isDragging = chipDrag?.from === i;
+            const isOver =
+              chipDrag !== null && chipDrag.over === i && chipDrag.from !== i;
+            return (
+              <span
+                key={intro.id}
+                data-chip-index={i}
+                className={`intro-chip${
+                  intro.id === selected.id ? ' active' : ''
+                }${isDragging ? ' dragging' : ''}${isOver ? ' drag-over' : ''}`}
+                style={
+                  isDragging
+                    ? { transform: `translateX(${chipDrag.dx}px)` }
+                    : undefined
+                }
+                {...chipHandlers(i)}
+              >
+                <button
+                  type="button"
+                  className="chip-main"
+                  onClick={() => {
+                    if (suppressChipClick.current) {
+                      suppressChipClick.current = false;
+                      return;
+                    }
+                    switchTo(intro.id);
+                  }}
+                >
+                  {intro.title.trim() || `イントロ${i + 1}`}
+                </button>
+                <button
+                  type="button"
+                  className="chip-remove"
+                  aria-label={`イントロ${i + 1}を削除`}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={() => setDeleteChipId(intro.id)}
+                >
+                  ×
+                </button>
+              </span>
+            );
+          })}
+          <button
+            type="button"
+            className="intro-chip add"
+            disabled={intros.length >= PLOT_MAX_INTROS}
+            onClick={addIntro}
+          >
+            ＋ {intros.length}/{PLOT_MAX_INTROS}
+          </button>
+        </div>
+        <p className="intro-chip-note">長押しで並び替え</p>
+      </div>
+
+      <MessageChat
+        key={selected.id}
+        ref={chatRef}
+        messages={selected.messages}
+        speakers={speakers}
+        headerExtra={headerExtra}
+        onChange={(messages) => updateSelected({ messages })}
+        onToast={onToast}
+        onDraftDelta={setDraftDelta}
+      />
+
+      {deleteChipId !== null && (
+        <Modal title="削除しますか？" onClose={() => setDeleteChipId(null)}>
+          <p>このイントロを削除します。</p>
+          <div className="modal-actions">
+            <button type="button" onClick={() => setDeleteChipId(null)}>
+              いいえ
+            </button>
+            <button
+              type="button"
+              className="primary danger"
+              onClick={confirmDeleteChip}
+            >
               はい
             </button>
           </div>
@@ -2296,10 +2724,12 @@ export default function Editor({
                   ＋話者
                 </button>
               </div>
-              <ChatComposer
+              <MessageChat
+                inline
                 messages={draft.introMessages}
                 speakers={introSpeakers}
                 maxMessages={INTRO_MAX_MESSAGES}
+                onToast={onToast}
                 onChange={(messages) => {
                   const needsCharacter =
                     draft.introCharacters.length === 0 &&
@@ -2413,137 +2843,30 @@ export default function Editor({
         />
       )}
 
-      {introEdit &&
-        (() => {
-          const selected =
-            introEdit.intros.find((i) => i.id === introEdit.selectedId) ??
-            introEdit.intros[0];
-          if (!selected) return null;
-          const updateSelected = (p: Partial<PlotIntro>) =>
-            setIntroEdit({
-              ...introEdit,
-              intros: introEdit.intros.map((i) =>
-                i.id === selected.id ? { ...i, ...p } : i,
-              ),
-            });
-          return (
-            <div className="fullscreen-editor" role="dialog" aria-label="イントロ編集">
-              <div className="fullscreen-head">
-                <button
-                  type="button"
-                  className="icon-button"
-                  aria-label="閉じる"
-                  onClick={() => setIntroEdit(null)}
-                >
-                  <IconClose size={22} />
-                </button>
-                <strong>イントロ</strong>
-                <span className="spacer" />
-                <button
-                  type="button"
-                  className="primary"
-                  onClick={() => {
-                    const kept = introEdit.intros.filter(
-                      (i) =>
-                        i.title.trim() ||
-                        i.summary.trim() ||
-                        i.messages.some((m) => m.text.trim()),
-                    );
-                    patch({ plotIntros: kept.slice(0, PLOT_MAX_INTROS) });
-                    setIntroEdit(null);
-                  }}
-                >
-                  確認
-                </button>
-              </div>
-              <div className="speaker-chip-row">
-                {introEdit.intros.map((intro, i) => (
-                  <span
-                    key={intro.id}
-                    className={
-                      intro.id === selected.id
-                        ? 'speaker-chip active'
-                        : 'speaker-chip'
-                    }
-                  >
-                    <button
-                      type="button"
-                      className="chip-main"
-                      onClick={() =>
-                        setIntroEdit({ ...introEdit, selectedId: intro.id })
-                      }
-                    >
-                      {intro.title.trim() || `イントロ${i + 1}`}
-                    </button>
-                    <button
-                      type="button"
-                      className="chip-remove"
-                      aria-label={`イントロ${i + 1}を削除`}
-                      onClick={() => {
-                        const next = introEdit.intros.filter(
-                          (x) => x.id !== intro.id,
-                        );
-                        if (next.length === 0) {
-                          setIntroEdit(null);
-                          return;
-                        }
-                        setIntroEdit({
-                          intros: next,
-                          selectedId:
-                            introEdit.selectedId === intro.id
-                              ? next[0].id
-                              : introEdit.selectedId,
-                        });
-                      }}
-                    >
-                      ×
-                    </button>
-                  </span>
-                ))}
-                <button
-                  type="button"
-                  className="speaker-chip add"
-                  disabled={introEdit.intros.length >= PLOT_MAX_INTROS}
-                  onClick={() => {
-                    const blank = blankPlotIntro();
-                    setIntroEdit({
-                      intros: [...introEdit.intros, blank],
-                      selectedId: blank.id,
-                    });
-                  }}
-                >
-                  ＋ {introEdit.intros.length}/{PLOT_MAX_INTROS}
-                </button>
-              </div>
-              <p className="section-note">長押しで並び替え</p>
-              <Field
-                required
-                label="タイトル"
-                value={selected.title}
-                limit={limits.plotIntroTitleMax}
-                onChange={(v) => updateSelected({ title: v })}
-              />
-              <Field
-                label="紹介文"
-                value={selected.summary}
-                rows={2}
-                limit={limits.plotIntroSummaryMax}
-                onChange={(v) => updateSelected({ summary: v })}
-              />
-              <div className="total-counter">
-                <span>
-                  {fmt(selected.messages.reduce((s, m) => s + m.text.length, 0))}/
-                  {fmt(limits.plotIntroTotalMax)}字
-                </span>
-              </div>
-              <ChatComposer
-                messages={selected.messages}
-                speakers={plotSpeakers}
-                onChange={(messages) => updateSelected({ messages })}
-              />
-            </div>
-          );
-        })()}
+      {introEdit && (
+        <PlotIntroEditor
+          intros={introEdit.intros}
+          selectedId={introEdit.selectedId}
+          limits={limits}
+          speakers={plotSpeakers}
+          copyField={copyField}
+          onToast={onToast}
+          onChange={(intros, selectedId) =>
+            setIntroEdit({ intros, selectedId })
+          }
+          onClose={() => setIntroEdit(null)}
+          onConfirm={(intros) => {
+            const kept = intros.filter(
+              (i) =>
+                i.title.trim() ||
+                i.summary.trim() ||
+                i.messages.some((m) => m.text.trim()),
+            );
+            patch({ plotIntros: kept.slice(0, PLOT_MAX_INTROS) });
+            setIntroEdit(null);
+          }}
+        />
+      )}
 
       {exportOpen && (
         <ExportDialog
