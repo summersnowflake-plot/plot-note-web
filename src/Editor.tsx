@@ -500,6 +500,49 @@ function useKeyboardInset(enabled: boolean): number {
   return inset;
 }
 
+/**
+ * キーボード表示時に visual viewport がずれた分（offsetTop/offsetLeft）だけ
+ * 要素を translate し、常に見えている画面の上部に留める。
+ * position: fixed / sticky はレイアウトビューポート基準のため、キーボードで
+ * 画面がパンされると上部UIが画面外へ寄ってしまう。ずれがないときは
+ * transform を外し、通常時の見た目・レイアウトを一切変えない
+ * （transform があると fixed な子要素の基準が変わるため）。
+ * スクロール中も再描画なしで直接スタイルを更新する。
+ */
+function useVisualViewportFollow(
+  ref: React.RefObject<HTMLElement | null>,
+): void {
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    let raf = 0;
+    const update = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        const el = ref.current;
+        if (!el) return;
+        el.style.transform =
+          vv.offsetTop > 0.5 || vv.offsetLeft > 0.5
+            ? `translate3d(${vv.offsetLeft}px, ${vv.offsetTop}px, 0)`
+            : '';
+      });
+    };
+    update();
+    vv.addEventListener('resize', update);
+    vv.addEventListener('scroll', update);
+    window.addEventListener('resize', update);
+    window.addEventListener('orientationchange', update);
+    return () => {
+      cancelAnimationFrame(raf);
+      vv.removeEventListener('resize', update);
+      vv.removeEventListener('scroll', update);
+      window.removeEventListener('resize', update);
+      window.removeEventListener('orientationchange', update);
+      if (ref.current) ref.current.style.transform = '';
+    };
+  }, [ref]);
+}
+
 /** *テキスト* を斜体＋薄字で表示する（表示のみ変換、元テキストは保持） */
 function renderBubbleText(text: string): ReactNode {
   const parts: ReactNode[] = [];
@@ -1832,41 +1875,13 @@ function MarkdownView({ text }: { text: string }) {
 }
 
 /**
- * 紹介文プレビューボタン（画面右上に常時表示）。
- * position: fixed はレイアウトビューポート基準のため、キーボード表示時に
- * visual viewport がずれると（offsetTop/offsetLeft > 0）画面外へ寄ってしまう。
- * visualViewport のオフセット分だけ translate して、常に見えている画面の
- * 右上に留まるようにする。スクロール中も再描画なしで直接スタイルを更新する。
+ * 紹介文プレビューボタン（編集ヘッダー直下の右上に常時表示）。
+ * キーボード表示時の visual viewport のずれは共通フックで補正し、
+ * 上部UIとの相対位置を保つ。
  */
 function PreviewFloatButton({ onClick }: { onClick: () => void }) {
   const ref = useRef<HTMLButtonElement | null>(null);
-
-  useEffect(() => {
-    const vv = window.visualViewport;
-    if (!vv) return;
-    let raf = 0;
-    const update = () => {
-      cancelAnimationFrame(raf);
-      raf = requestAnimationFrame(() => {
-        const el = ref.current;
-        if (el) {
-          el.style.transform = `translate3d(${vv.offsetLeft}px, ${vv.offsetTop}px, 0)`;
-        }
-      });
-    };
-    update();
-    vv.addEventListener('resize', update);
-    vv.addEventListener('scroll', update);
-    window.addEventListener('resize', update);
-    window.addEventListener('orientationchange', update);
-    return () => {
-      cancelAnimationFrame(raf);
-      vv.removeEventListener('resize', update);
-      vv.removeEventListener('scroll', update);
-      window.removeEventListener('resize', update);
-      window.removeEventListener('orientationchange', update);
-    };
-  }, []);
+  useVisualViewportFollow(ref);
 
   return (
     <button
@@ -2274,6 +2289,8 @@ export default function Editor({
     Record<string, boolean>
   >({});
   const formatTargetRef = useRef<FormatTarget | null>(null);
+  const editorHeadRef = useRef<HTMLDivElement | null>(null);
+  useVisualViewportFollow(editorHeadRef);
   const [formatBarVisible, setFormatBarVisible] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const previewOpeningRef = useRef(false);
@@ -2799,7 +2816,7 @@ export default function Editor({
       className={isIntro ? 'editor intro-editor' : 'editor'}
       style={{ '--cat': meta.color } as React.CSSProperties}
     >
-      <div className="editor-head">
+      <div className="editor-head" ref={editorHeadRef}>
         <button
           type="button"
           className="icon-button back-button"

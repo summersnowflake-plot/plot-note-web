@@ -403,6 +403,8 @@ textarea { resize: vertical; }
   display: flex; flex-direction: column; gap: 14px; min-height: 100%;
 }
 .editor-head {
+  /* キーボード表示で visual viewport がずれた分は JS が translate 補正し、
+     常に見えている画面の最上部に留める（全作成画面共通） */
   display: flex; align-items: center; gap: 2px; position: sticky; top: 0;
   background: var(--bg); padding: 2px 0 3px; z-index: 20;
 }
@@ -835,10 +837,11 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
 
 /* ---------- 紹介文プレビュー ---------- */
 .preview-float-button {
-  /* 編集ヘッダー＋タブ＋文字数帯（合計約116px）の直下、画面右上に固定。
+  /* 編集ヘッダー（高さ約41px）直下の右上に固定。タブ帯の右側に重なるが
+     タブ文字は中央寄せのため操作を妨げない。
      キーボード表示時の visual viewport のずれは JS 側で translate 補正する */
   position: fixed; z-index: 30;
-  top: calc(env(safe-area-inset-top) + 122px);
+  top: 46px;
   right: max(14px, calc((100vw - 860px) / 2 + 14px));
   padding: 7px 16px; border-radius: 999px;
   border: 1px solid var(--primary);
