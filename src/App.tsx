@@ -250,7 +250,14 @@ export default function App() {
   const [createError, setCreateError] = useState(false);
   const [exportTarget, setExportTarget] = useState<PlotEntry | null>(null);
   const [toast, setToast] = useState('');
-  const [dragId, setDragId] = useState<string | null>(null);
+  const [listDrag, setListDrag] = useState<{
+    kind: 'entry' | 'folder';
+    from: number;
+    over: number;
+    dy: number;
+    startY: number;
+    pointerId: number;
+  } | null>(null);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
 
   const [guest, setGuest] = useState<GuestData>(EMPTY_GUEST_DATA);
@@ -265,6 +272,7 @@ export default function App() {
   } | null>(null);
   const [migrationPrompt, setMigrationPrompt] = useState(false);
 
+  const listScrollRef = useRef<HTMLDivElement>(null);
   const backupInputRef = useRef<HTMLInputElement>(null);
   const importInputRef = useRef<HTMLInputElement>(null);
   const toastTimer = useRef<number | null>(null);
@@ -977,6 +985,78 @@ export default function App() {
     }
   };
 
+  const handleReorderFolders = async (orderedIds: string[]) => {
+    try {
+      for (let i = 0; i < orderedIds.length; i += 1) {
+        const folder = folders.find((f) => f.id === orderedIds[i]);
+        const nextOrder = (i + 1) * 1000;
+        if (folder && folder.sortOrder !== nextOrder) {
+          await saveFolder({ ...folder, sortOrder: nextOrder });
+        }
+      }
+    } catch {
+      showToast('並び替えの保存に失敗しました');
+    }
+  };
+
+  // 6点トグルでの並び替え（Pointer Events、長押し待ちなし・上下移動のみ）
+  const listDragHandlers = (
+    kind: 'entry' | 'folder',
+    idx: number,
+    ids: string[],
+    onReorder: (orderedIds: string[]) => Promise<void>,
+  ) => ({
+    onPointerDown: (e: React.PointerEvent<HTMLElement>) => {
+      if (e.button !== undefined && e.button !== 0) return;
+      e.preventDefault();
+      e.currentTarget.setPointerCapture(e.pointerId);
+      setListDrag({
+        kind,
+        from: idx,
+        over: idx,
+        dy: 0,
+        startY: e.clientY,
+        pointerId: e.pointerId,
+      });
+    },
+    onPointerMove: (e: React.PointerEvent<HTMLElement>) => {
+      if (!listDrag || listDrag.kind !== kind || listDrag.pointerId !== e.pointerId)
+        return;
+      const container = listScrollRef.current;
+      let over = listDrag.from;
+      if (container) {
+        container
+          .querySelectorAll<HTMLElement>(`[data-${kind}-index]`)
+          .forEach((row) => {
+            const rect = row.getBoundingClientRect();
+            const mid = rect.top + rect.height / 2;
+            const rowIndex = Number(row.dataset[`${kind}Index`]);
+            if (e.clientY > mid && rowIndex > over) over = rowIndex;
+            if (e.clientY < mid && rowIndex < over) over = rowIndex;
+          });
+        // 端付近では自動スクロール
+        const cRect = container.getBoundingClientRect();
+        if (e.clientY < cRect.top + 48) container.scrollTop -= 12;
+        else if (e.clientY > cRect.bottom - 48) container.scrollTop += 12;
+      }
+      // 上下移動のみ（左右には動かさない）
+      setListDrag({ ...listDrag, over, dy: e.clientY - listDrag.startY });
+    },
+    onPointerUp: (e: React.PointerEvent<HTMLElement>) => {
+      if (!listDrag || listDrag.kind !== kind || listDrag.pointerId !== e.pointerId)
+        return;
+      const { from, over } = listDrag;
+      setListDrag(null);
+      if (over !== from) {
+        const next = [...ids];
+        const [moved] = next.splice(from, 1);
+        next.splice(over, 0, moved);
+        void onReorder(next);
+      }
+    },
+    onPointerCancel: () => setListDrag(null),
+  });
+
   // ---------- フォルダ操作 ----------
   const openPrompt = (state: PromptState) => {
     setPrompt(state);
@@ -1625,17 +1705,6 @@ export default function App() {
           <p className="start-subtitle">
             プロット・設定集・トークプロフィール・イントロを管理
           </p>
-          <div className="start-chips" aria-hidden="true">
-            {CATEGORIES.map((c) => (
-              <span className="start-chip" key={c.key}>
-                <span
-                  className="cat-dot"
-                  style={{ background: CATEGORY_META[c.key].color }}
-                />
-                {CATEGORY_META[c.key].navLabel}
-              </span>
-            ))}
-          </div>
           <button
             type="button"
             className="primary big"
@@ -1890,17 +1959,47 @@ export default function App() {
             </div>
           )}
 
-          <div className="list-scroll">
+          <div className="list-scroll" ref={listScrollRef}>
             {!openFolder && !searching && categoryFolders.length > 0 && (
               <div className="folder-list">
-                {categoryFolders.map((folder) => {
+                {categoryFolders.map((folder, folderIdx) => {
                   const count = entries.filter(
                     (e) => e.folderId === folder.id,
                   ).length;
                   const menuId = `folder:${folder.id}`;
+                  const folderDragging =
+                    listDrag?.kind === 'folder' && listDrag.from === folderIdx;
+                  const folderOver =
+                    listDrag?.kind === 'folder' &&
+                    listDrag.over === folderIdx &&
+                    listDrag.from !== folderIdx;
                   return (
-                    <div className="folder-card" key={folder.id}>
-                      <span className="drag-handle" aria-hidden="true">
+                    <div
+                      className={`folder-card${folderDragging ? ' dragging' : ''}${
+                        folderOver ? ' drag-over' : ''
+                      }`}
+                      key={folder.id}
+                      data-folder-index={folderIdx}
+                      style={
+                        folderDragging
+                          ? { transform: `translateY(${listDrag.dy}px)` }
+                          : undefined
+                      }
+                    >
+                      <span
+                        className="drag-handle"
+                        role="button"
+                        aria-label="ドラッグして並び替え"
+                        title="ドラッグして並び替え"
+                        {...(selectMode
+                          ? {}
+                          : listDragHandlers(
+                              'folder',
+                              folderIdx,
+                              categoryFolders.map((f) => f.id),
+                              handleReorderFolders,
+                            ))}
+                      >
                         <IconDragDots size={19} />
                       </span>
                       <button
@@ -2019,36 +2118,48 @@ export default function App() {
               )
             ) : (
               <ul className="entry-list">
-                {visibleEntries.map((entry) => (
+                {visibleEntries.map((entry, entryIdx) => {
+                  const entryDragging =
+                    listDrag?.kind === 'entry' && listDrag.from === entryIdx;
+                  const entryOver =
+                    listDrag?.kind === 'entry' &&
+                    listDrag.over === entryIdx &&
+                    listDrag.from !== entryIdx;
+                  return (
                   <li
                     key={entry.id}
+                    data-entry-index={entryIdx}
                     className={[
                       'entry-card',
                       entry.id === selectedId ? 'selected' : '',
                       selectMode && checked.has(entry.id) ? 'checked' : '',
+                      entryDragging ? 'dragging' : '',
+                      entryOver ? 'drag-over' : '',
                     ]
                       .filter(Boolean)
                       .join(' ')}
-                    draggable={!selectMode && !searching}
-                    onDragStart={() => setDragId(entry.id)}
-                    onDragEnd={() => setDragId(null)}
-                    onDragOver={(e) => e.preventDefault()}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      if (!dragId || dragId === entry.id) return;
-                      const ids = visibleEntries.map((v) => v.id);
-                      const from = ids.indexOf(dragId);
-                      const to = ids.indexOf(entry.id);
-                      if (from < 0 || to < 0) return;
-                      ids.splice(from, 1);
-                      ids.splice(to, 0, dragId);
-                      setDragId(null);
-                      void handleReorder(ids);
-                    }}
+                    style={
+                      entryDragging
+                        ? { transform: `translateY(${listDrag.dy}px)` }
+                        : undefined
+                    }
                   >
                     <div className="entry-main">
                       {!selectMode && (
-                        <span className="drag-handle" aria-hidden="true">
+                        <span
+                          className="drag-handle"
+                          role="button"
+                          aria-label="ドラッグして並び替え"
+                          title="ドラッグして並び替え"
+                          {...(searching
+                            ? {}
+                            : listDragHandlers(
+                                'entry',
+                                entryIdx,
+                                visibleEntries.map((v) => v.id),
+                                handleReorder,
+                              ))}
+                        >
                           <IconDragDots size={19} />
                         </span>
                       )}
@@ -2151,7 +2262,8 @@ export default function App() {
                       )}
                     </div>
                   </li>
-                ))}
+                  );
+                })}
               </ul>
             )}
           </div>

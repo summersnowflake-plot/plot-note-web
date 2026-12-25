@@ -1741,6 +1741,15 @@ export default function Editor({
   const [exportOpen, setExportOpen] = useState(false);
   const [clearConfirm, setClearConfirm] = useState(false);
   const [loreOpenMap, setLoreOpenMap] = useState<Record<string, boolean>>({});
+  const [loreReorderOpen, setLoreReorderOpen] = useState(false);
+  const [loreDrag, setLoreDrag] = useState<{
+    from: number;
+    over: number;
+    dy: number;
+    startY: number;
+    pointerId: number;
+  } | null>(null);
+  const loreListRef = useRef<HTMLDivElement | null>(null);
   const [introCharOpenMap, setIntroCharOpenMap] = useState<
     Record<string, boolean>
   >({});
@@ -2053,6 +2062,55 @@ export default function Editor({
     if (introSpeakerKey === `char:${id}`) setIntroSpeakerKey('NARRATOR');
   };
 
+  // 設定集項目の並び替え（ポップアップ内、Pointer Events・上下移動のみ）
+  const loreDragHandlers = (idx: number) => ({
+    onPointerDown: (e: React.PointerEvent<HTMLElement>) => {
+      if (e.button !== undefined && e.button !== 0) return;
+      e.preventDefault();
+      e.currentTarget.setPointerCapture(e.pointerId);
+      setLoreDrag({
+        from: idx,
+        over: idx,
+        dy: 0,
+        startY: e.clientY,
+        pointerId: e.pointerId,
+      });
+    },
+    onPointerMove: (e: React.PointerEvent<HTMLElement>) => {
+      if (!loreDrag || loreDrag.pointerId !== e.pointerId) return;
+      const container = loreListRef.current;
+      let over = loreDrag.from;
+      if (container) {
+        container
+          .querySelectorAll<HTMLElement>('[data-lore-index]')
+          .forEach((row) => {
+            const rect = row.getBoundingClientRect();
+            const mid = rect.top + rect.height / 2;
+            const rowIndex = Number(row.dataset.loreIndex);
+            if (e.clientY > mid && rowIndex > over) over = rowIndex;
+            if (e.clientY < mid && rowIndex < over) over = rowIndex;
+          });
+        // 端付近では自動スクロール
+        const cRect = container.getBoundingClientRect();
+        if (e.clientY < cRect.top + 48) container.scrollTop -= 12;
+        else if (e.clientY > cRect.bottom - 48) container.scrollTop += 12;
+      }
+      setLoreDrag({ ...loreDrag, over, dy: e.clientY - loreDrag.startY });
+    },
+    onPointerUp: (e: React.PointerEvent<HTMLElement>) => {
+      if (!loreDrag || loreDrag.pointerId !== e.pointerId) return;
+      const { from, over } = loreDrag;
+      setLoreDrag(null);
+      if (over !== from) {
+        const next = [...draft.lorebookItems];
+        const [moved] = next.splice(from, 1);
+        next.splice(over, 0, moved);
+        patch({ lorebookItems: next });
+      }
+    },
+    onPointerCancel: () => setLoreDrag(null),
+  });
+
   const charDragHandlers = (idx: number) => ({
     onPointerDown: (e: React.PointerEvent<HTMLElement>) => {
       if (e.button !== undefined && e.button !== 0) return;
@@ -2146,6 +2204,7 @@ export default function Editor({
   // ブラウザの戻る操作: ダイアログ・サブ画面が開いていればまずそれを閉じる
   const backHandlerRef = useRef<() => boolean>(() => false);
   backHandlerRef.current = () => {
+    if (loreReorderOpen) { setLoreReorderOpen(false); return true; }
     if (deleteCharId) { setDeleteCharId(null); return true; }
     if (editCharsOpen) { setEditCharsOpen(false); setEditingCharId(null); return true; }
     if (addCharOpen) { setAddCharOpen(false); return true; }
@@ -2720,7 +2779,7 @@ export default function Editor({
         <>
           <Section
             title="紹介文"
-            note="紹介文はAIに伝達されません。設定集の管理用として活用ください。各タイトル長押しで並び替え可能"
+            note="紹介文はAIに伝達されません。設定集の管理用として活用ください。"
           >
             <div className="form-card">
               <Field
@@ -2743,7 +2802,19 @@ export default function Editor({
               />
             </div>
           </Section>
-          <Section title="ロアブック">
+          <Section
+            title="設定集"
+            right={
+              <button
+                type="button"
+                className="section-reorder-button"
+                disabled={draft.lorebookItems.length < 2}
+                onClick={() => setLoreReorderOpen(true)}
+              >
+                並び替え
+              </button>
+            }
+          >
             {draft.lorebookItems.map((item, idx) => (
               <SubCard
                 key={item.id}
@@ -3147,6 +3218,63 @@ export default function Editor({
             setIntroEdit(null);
           }}
         />
+      )}
+
+      {loreReorderOpen && (
+        <Modal title="設定集の並び替え" onClose={() => setLoreReorderOpen(false)}>
+          {draft.lorebookItems.length === 0 ? (
+            <p className="hint">項目が登録されていません。</p>
+          ) : (
+            <div className="intro-char-list lore-reorder-list" ref={loreListRef}>
+              {draft.lorebookItems.map((item, idx) => {
+                const isDragging = loreDrag?.from === idx;
+                const isOver =
+                  loreDrag !== null &&
+                  loreDrag.over === idx &&
+                  loreDrag.from !== idx;
+                const label = item.title.trim()
+                  ? parsedKeywords(item).length
+                    ? `${item.title.trim()} - ${parsedKeywords(item).join(', ')}`
+                    : item.title.trim()
+                  : '（無題の項目）';
+                return (
+                  <div
+                    key={item.id}
+                    data-lore-index={idx}
+                    className={`intro-char-row${isDragging ? ' dragging' : ''}${
+                      isOver ? ' drag-over' : ''
+                    }`}
+                    style={
+                      isDragging
+                        ? { transform: `translateY(${loreDrag.dy}px)` }
+                        : undefined
+                    }
+                  >
+                    <span
+                      className="intro-char-drag"
+                      role="button"
+                      aria-label="ドラッグして並び替え"
+                      title="ドラッグして並び替え"
+                      {...loreDragHandlers(idx)}
+                    >
+                      <IconDragDots size={20} />
+                    </span>
+                    <span className="intro-char-name">{label}</span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          <div className="modal-actions">
+            <button
+              type="button"
+              className="primary"
+              onClick={() => setLoreReorderOpen(false)}
+            >
+              閉じる
+            </button>
+          </div>
+        </Modal>
       )}
 
       {memoRenameOpen && (
