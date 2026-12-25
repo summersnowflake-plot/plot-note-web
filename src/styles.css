@@ -460,7 +460,6 @@ textarea { resize: vertical; }
   display: flex; align-items: center; justify-content: space-between;
   font-size: 14.5px; font-weight: 500;
 }
-.required-mark { color: var(--cat); font-weight: 700; }
 .field-box { position: relative; display: block; }
 .field-box textarea { padding-bottom: 28px; }
 .field-box input { padding-right: 64px; }
@@ -859,39 +858,44 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
 .folder-title { min-width: 0; }
 .folder-title .folder-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* ---------- 状況例編集（アプリ版レイアウト） ---------- */
+/* ---------- 状況例編集（アプリ版レイアウト、単体イントロ並みにスリム化） ---------- */
 .fullscreen-editor.situation-editor {
   padding: 0; gap: 0; overflow: hidden;
 }
 .situation-head {
-  flex: none; padding: 12px 16px 12px;
+  flex: none; padding: 3px 12px 5px;
   border-bottom: 1px solid var(--border);
 }
 .situation-head-row {
-  display: grid; grid-template-columns: 48px 1fr 48px; align-items: center;
+  display: grid; grid-template-columns: 36px 1fr 44px; align-items: center;
+  min-height: 30px;
 }
 .situation-head-row strong {
-  text-align: center; font-size: 18px; font-weight: 600;
+  text-align: center; font-size: 15.5px; line-height: 1.2; font-weight: 600;
 }
-.situation-head-row .icon-button { justify-self: start; }
+.situation-head-row .icon-button { justify-self: start; padding: 3px; }
 .situation-confirm {
   justify-self: end; border: none; background: transparent;
-  color: var(--primary); font-weight: 600; font-size: 16px; padding: 8px 2px;
+  color: var(--primary); font-weight: 600; font-size: 14.5px; padding: 4px 2px;
 }
 .situation-confirm:hover:not(:disabled) { background: transparent; }
+.situation-head-meta {
+  display: flex; align-items: baseline; justify-content: space-between;
+  gap: 12px; min-height: 17px;
+}
 .situation-head-note {
-  margin: 2px 0 0; text-align: center; color: var(--muted); font-size: 13px;
+  margin: 0; color: var(--muted); font-size: 12px; line-height: 1.25;
 }
 .situation-head-count {
-  margin: 4px 0 0; text-align: center; font-size: 17px;
+  margin: 0; text-align: right; font-size: 14px; line-height: 1.25;
   font-variant-numeric: tabular-nums;
 }
 .situation-head-count.over { color: var(--danger); font-weight: 700; }
 
 .situation-messages {
   flex: 1; min-height: 0; overflow-y: auto;
-  display: flex; flex-direction: column; gap: 26px;
-  padding: 22px 16px;
+  display: flex; flex-direction: column; gap: 18px;
+  padding: 12px 16px 14px;
 }
 .situation-row {
   display: flex; align-items: center; gap: 12px;
@@ -934,25 +938,25 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
 .situation-input-panel {
   flex: none;
   background: var(--surface-container);
-  border-radius: 24px 24px 0 0;
-  padding: 8px 18px calc(14px + env(safe-area-inset-bottom));
+  border-radius: 18px 18px 0 0;
+  padding: 4px 12px calc(6px + env(safe-area-inset-bottom));
   box-shadow: 0 -6px 24px rgba(0, 0, 0, 0.18);
 }
 .situation-speaker-tabs {
-  display: flex; gap: 30px; overflow-x: auto; scrollbar-width: none;
+  display: flex; gap: 18px; overflow-x: auto; scrollbar-width: none;
   border-bottom: 1px solid var(--border);
 }
 .situation-speaker-tabs::-webkit-scrollbar { display: none; }
 .situation-speaker-tab {
   flex: none; border: none; background: transparent; border-radius: 0;
-  padding: 13px 2px 11px; color: var(--muted); font-size: 16px;
+  padding: 6px 2px 5px; color: var(--muted); font-size: 14.5px; line-height: 1.25;
   border-bottom: 2.5px solid transparent; white-space: nowrap;
 }
 .situation-speaker-tab:hover:not(:disabled) { background: transparent; color: var(--text); }
 .situation-speaker-tab.active { color: var(--text); border-bottom-color: var(--text); }
 .situation-editing-bar {
   display: flex; align-items: center; justify-content: space-between;
-  padding-top: 10px; color: var(--primary); font-size: 13.5px; font-weight: 600;
+  padding-top: 5px; color: var(--primary); font-size: 12.5px; font-weight: 600;
 }
 .situation-editing-bar button {
   border: none; background: transparent; color: var(--muted);
@@ -960,29 +964,30 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
 }
 .situation-input {
   width: 100%; border: none; background: transparent; resize: none;
-  padding: 16px 2px 8px; font-size: 16.5px; line-height: 1.6; color: var(--text);
+  padding: 8px 2px 3px; font-size: 16px; line-height: 1.45; color: var(--text);
 }
 .situation-input:focus-visible { outline: none; }
 .situation-input::placeholder { color: var(--muted); }
 .situation-input-actions {
-  display: flex; align-items: center; gap: 14px; padding-top: 6px;
+  display: flex; align-items: center; gap: 8px; padding-top: 2px;
 }
 .situation-user-chip {
   border: none; background: var(--surface-high); color: var(--text);
-  border-radius: 999px; padding: 11px 20px; font-size: 15.5px; font-weight: 600;
+  border-radius: 999px; padding: 7px 14px; font-size: 14.5px; line-height: 1.25; font-weight: 600;
 }
 .situation-user-chip:hover:not(:disabled) { background: var(--surface-variant); }
 .situation-asterisk {
   border: none; background: transparent; color: var(--text);
-  font-size: 26px; line-height: 1; padding: 8px 10px;
+  font-size: 22px; line-height: 1; padding: 4px 6px;
 }
 .situation-asterisk:hover:not(:disabled) { background: transparent; }
 .situation-send {
-  width: 54px; height: 54px; border-radius: 50%; border: none; flex: none;
+  width: 42px; height: 42px; border-radius: 50%; border: none; flex: none;
   background: var(--primary); color: var(--primary-text); padding: 0;
 }
 .situation-send:hover:not(:disabled) { background: var(--primary); filter: brightness(1.1); }
 .situation-send:disabled { background: var(--surface-high); color: var(--muted); opacity: 1; }
+.situation-send svg { width: 20px; height: 20px; }
 
 /* ---------- フキダシ斜体（*テキスト*） ---------- */
 .bubble-em { font-style: italic; font-weight: 300; opacity: 0.72; }
@@ -1006,21 +1011,21 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
 .situation-messages.inline {
   flex: none; overflow: visible; padding: 14px 2px;
 }
-.situation-max-note { text-align: right; margin: 4px 0 0; }
+.situation-max-note { text-align: right; margin: 2px 0 0; font-size: 12px; }
 
 /* ---------- プロット内イントロ編集 ---------- */
-.plot-intro-head { padding-bottom: 8px; }
+.plot-intro-head { padding-bottom: 4px; }
 .intro-chip-row {
-  display: flex; gap: 12px; overflow-x: auto; scrollbar-width: none;
-  padding: 14px 2px 6px; -webkit-overflow-scrolling: touch;
+  display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none;
+  padding: 4px 2px 2px; -webkit-overflow-scrolling: touch;
 }
 .intro-chip-row::-webkit-scrollbar { display: none; }
 .intro-chip-row.dragging { overflow: visible; }
 .intro-chip {
   flex: none; display: inline-flex; align-items: center; gap: 8px;
-  border: none; border-radius: 999px; padding: 15px 22px;
+  border: none; border-radius: 999px; padding: 7px 14px;
   background: var(--surface-high); color: var(--text);
-  font-size: 16.5px; white-space: nowrap;
+  font-size: 14.5px; line-height: 1.25; white-space: nowrap;
   user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
   touch-action: pan-x;
 }
@@ -1034,7 +1039,7 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
 .intro-chip .chip-main:hover:not(:disabled) { background: transparent; }
 .intro-chip .chip-remove {
   border: none; background: transparent; padding: 0 0 0 4px;
-  color: inherit; font-size: 18px; line-height: 1;
+  color: inherit; font-size: 16px; line-height: 1;
 }
 .intro-chip.dragging {
   position: relative; z-index: 5; touch-action: none;
@@ -1042,33 +1047,34 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
   outline: 2px solid var(--primary); outline-offset: 2px;
 }
 .intro-chip.drag-over { outline: 2px dashed var(--primary); outline-offset: 3px; }
-.intro-chip-note { margin: 2px 0 4px; color: var(--muted); font-size: 13.5px; }
+.intro-chip-note { margin: 1px 0 2px; color: var(--muted); font-size: 12px; }
 
 .plot-intro-card {
-  display: flex; flex-direction: column; gap: 18px;
+  display: flex; flex-direction: column; gap: 10px;
   background: var(--surface-container);
-  border: 1px solid var(--border); border-radius: 22px;
-  padding: 20px 18px;
+  border: 1px solid var(--border); border-radius: 18px;
+  padding: 12px 14px;
 }
-.plot-intro-field { display: flex; flex-direction: column; gap: 8px; }
+.plot-intro-field { display: flex; flex-direction: column; gap: 5px; }
+.plot-intro-meta { margin-top: 6px; }
 .plot-intro-title-box {
   display: flex; align-items: center; gap: 10px;
   background: var(--bg); border: 1px solid var(--border);
-  border-radius: 14px; padding: 6px 10px 6px 16px;
+  border-radius: 12px; padding: 3px 8px 3px 12px;
 }
 .plot-intro-title-box input {
   flex: 1; min-width: 0; border: none; background: transparent;
-  padding: 12px 0; font-size: 16px; color: var(--text);
+  padding: 7px 0; font-size: 16px; color: var(--text);
 }
 .plot-intro-title-box input:focus-visible { outline: none; }
 .plot-intro-summary-box {
   display: flex; flex-direction: column;
   background: var(--bg); border: 1px solid var(--border);
-  border-radius: 14px; padding: 8px 12px;
+  border-radius: 12px; padding: 5px 10px;
 }
 .plot-intro-summary-box textarea {
   border: none; background: transparent; resize: none;
-  padding: 8px 4px; font-size: 16px; line-height: 1.65; color: var(--text);
+  padding: 5px 4px; font-size: 16px; line-height: 1.55; color: var(--text);
 }
 .plot-intro-summary-box textarea:focus-visible { outline: none; }
 .plot-intro-summary-foot {
@@ -1081,9 +1087,9 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
 .plain-memo-row { position: relative; }
 
 /* ---------- プロット内イントロチップの6点ハンドル ---------- */
-.intro-chip { padding: 12px 18px 12px 12px; gap: 6px; }
+.intro-chip { padding: 7px 13px 7px 8px; gap: 5px; }
 .chip-drag {
-  touch-action: none; cursor: grab; padding: 6px 2px; margin: -6px 0;
+  touch-action: none; cursor: grab; padding: 4px 2px; margin: -4px 0;
   display: inline-flex; align-items: center; opacity: 0.75;
   user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
 }

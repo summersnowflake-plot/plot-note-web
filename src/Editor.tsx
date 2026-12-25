@@ -178,6 +178,194 @@ export function charLimitWarnings(entry: PlotEntry, limits: CharLimits): string[
 
 const fmt = (n: number) => n.toLocaleString('en-US');
 
+/**
+ * IME未確定文字の確定待ち。
+ * 書式・挿入ボタンを押すと、未確定文字を含んだ値へReact側で文字列を
+ * 差し替えた後、IMEが未確定文字を再確定して重複することがある。
+ * そのため composition 中は一度 blur して compositionend を待ち、
+ * 確定済みの値と未確定だった範囲を使ってから挿入処理を行う。
+ */
+interface CompositionState {
+  composing: boolean;
+  start: number;
+  end: number;
+  data: string;
+  waiters: Set<() => void>;
+}
+
+const compositionStates = new WeakMap<HTMLTextAreaElement, CompositionState>();
+
+function getCompositionState(el: HTMLTextAreaElement): CompositionState {
+  let state = compositionStates.get(el);
+  if (!state) {
+    state = {
+      composing: false,
+      start: el.selectionStart ?? el.value.length,
+      end: el.selectionEnd ?? el.value.length,
+      data: '',
+      waiters: new Set(),
+    };
+    compositionStates.set(el, state);
+  }
+  return state;
+}
+
+function inferCompositionRange(
+  el: HTMLTextAreaElement,
+  data: string,
+  fallbackStart: number,
+): { start: number; end: number } {
+  const selStart = el.selectionStart ?? el.value.length;
+  const selEnd = el.selectionEnd ?? selStart;
+  if (selEnd > selStart) return { start: selStart, end: selEnd };
+  if (data && el.value.slice(Math.max(0, selStart - data.length), selStart) === data) {
+    return { start: selStart - data.length, end: selStart };
+  }
+  const start = Math.min(fallbackStart, el.value.length);
+  return { start, end: Math.min(el.value.length, start + data.length) };
+}
+
+function compositionHandlers() {
+  return {
+    onCompositionStart: (e: React.CompositionEvent<HTMLTextAreaElement>) => {
+      const el = e.currentTarget;
+      const state = getCompositionState(el);
+      const data = e.data ?? '';
+      const range = inferCompositionRange(
+        el,
+        data,
+        el.selectionStart ?? el.value.length,
+      );
+      state.composing = true;
+      state.start = range.start;
+      state.end = range.end;
+      state.data = data;
+    },
+    onCompositionUpdate: (e: React.CompositionEvent<HTMLTextAreaElement>) => {
+      const el = e.currentTarget;
+      const state = getCompositionState(el);
+      const data = e.data ?? '';
+      const range = inferCompositionRange(el, data, state.start);
+      state.composing = true;
+      state.start = range.start;
+      state.end = range.end;
+      state.data = data;
+    },
+    onCompositionEnd: (e: React.CompositionEvent<HTMLTextAreaElement>) => {
+      const el = e.currentTarget;
+      const state = getCompositionState(el);
+      const data = e.data ?? state.data;
+      const range = inferCompositionRange(el, data, state.start);
+      state.composing = false;
+      state.start = range.start;
+      state.end = range.end;
+      state.data = data;
+      const waiters = [...state.waiters];
+      state.waiters.clear();
+      waiters.forEach((resolve) => resolve());
+    },
+  };
+}
+
+interface CommittedTextState {
+  value: string;
+  selectionStart: number;
+  selectionEnd: number;
+  compositionStart: number;
+  compositionEnd: number;
+  wasComposing: boolean;
+}
+
+async function commitComposition(
+  el: HTMLTextAreaElement,
+): Promise<CommittedTextState> {
+  const state = compositionStates.get(el);
+  const selectionStart = el.selectionStart ?? el.value.length;
+  const selectionEnd = el.selectionEnd ?? selectionStart;
+  if (!state?.composing) {
+    return {
+      value: el.value,
+      selectionStart,
+      selectionEnd,
+      compositionStart: selectionStart,
+      compositionEnd: selectionEnd,
+      wasComposing: false,
+    };
+  }
+
+  // 選択範囲が未確定範囲そのものを指しているブラウザではそちらを優先する。
+  let compositionStart = state.start;
+  let compositionEnd = state.end;
+  if (selectionEnd > selectionStart) {
+    compositionStart = selectionStart;
+    compositionEnd = selectionEnd;
+  }
+
+  const ended = new Promise<void>((resolve) => {
+    state.waiters.add(resolve);
+  });
+  // blur によりIMEへ確定を促す。compositionend が来ない環境でも
+  // ボタン処理が永久に止まらないようタイムアウトを設ける。
+  el.blur();
+  await Promise.race([
+    ended,
+    new Promise<void>((resolve) => window.setTimeout(resolve, 400)),
+  ]);
+  // compositionend の直後に来る最終 input / React の再描画を待つ。
+  await new Promise<void>((resolve) => {
+    requestAnimationFrame(() => window.setTimeout(resolve, 0));
+  });
+
+  const value = el.value;
+  compositionStart = Math.max(0, Math.min(compositionStart, value.length));
+  compositionEnd = Math.max(
+    compositionStart,
+    Math.min(
+      state.composing ? compositionEnd : state.end,
+      value.length,
+    ),
+  );
+  return {
+    value,
+    selectionStart: Math.min(selectionStart, value.length),
+    selectionEnd: Math.min(selectionEnd, value.length),
+    compositionStart,
+    compositionEnd,
+    wasComposing: true,
+  };
+}
+
+function focusTextSelection(
+  el: HTMLTextAreaElement,
+  start: number,
+  end: number,
+) {
+  requestAnimationFrame(() => {
+    el.focus({ preventScroll: true });
+    try {
+      el.setSelectionRange(start, end);
+    } catch {
+      /* noop */
+    }
+  });
+}
+
+const textEditQueues = new WeakMap<HTMLTextAreaElement, Promise<void>>();
+
+/** 同じ入力欄への挿入処理を直列化し、連打時の上書きを防ぐ */
+function queueTextEdit(
+  el: HTMLTextAreaElement,
+  task: () => Promise<void>,
+): Promise<void> {
+  const previous = textEditQueues.get(el) ?? Promise.resolve();
+  const next = previous.catch(() => undefined).then(task);
+  textEditQueues.set(el, next);
+  void next.finally(() => {
+    if (textEditQueues.get(el) === next) textEditQueues.delete(el);
+  });
+  return next;
+}
+
 interface FieldProps {
   label: string;
   value: string;
@@ -185,7 +373,6 @@ interface FieldProps {
   rows?: number;
   placeholder?: string;
   limit?: number;
-  required?: boolean;
   counterText?: string;
   counterOver?: boolean;
   note?: string;
@@ -200,7 +387,6 @@ function Field({
   rows,
   placeholder,
   limit,
-  required,
   counterText,
   counterOver,
   note,
@@ -214,7 +400,6 @@ function Field({
     <label className={error ? 'field field-error' : 'field'}>
       <span className="field-label">
         <span>
-          {required && <span className="required-mark">＊</span>}
           {label}
         </span>
         <span className="field-label-actions">
@@ -460,45 +645,57 @@ const MessageChat = forwardRef<
     });
   };
 
-  const insertAtCursor = (text: string) => {
+  const insertAtCursorCommitted = async (text: string) => {
     const el = inputRef.current;
-    const start = el?.selectionStart ?? input.length;
-    const end = el?.selectionEnd ?? start;
-    setInput(input.slice(0, start) + text + input.slice(end));
-    requestAnimationFrame(() => {
-      if (!el) return;
-      el.focus();
-      const pos = start + text.length;
-      try {
-        el.setSelectionRange(pos, pos);
-      } catch {
-        /* noop */
-      }
-    });
+    if (!el) {
+      setInput(input + text);
+      return;
+    }
+    const committed = await commitComposition(el);
+    // 未確定文字があった場合は、それを消さず確定済みテキストの直後へ挿入する。
+    const start = committed.wasComposing
+      ? committed.compositionEnd
+      : committed.selectionStart;
+    const end = committed.wasComposing
+      ? committed.compositionEnd
+      : committed.selectionEnd;
+    setInput(
+      committed.value.slice(0, start) + text + committed.value.slice(end),
+    );
+    focusTextSelection(el, start + text.length, start + text.length);
   };
 
-  const buildMessage = (base?: SituationMessage): SituationMessage => {
+  const insertAtCursor = (text: string) => {
+    const el = inputRef.current;
+    if (!el) return insertAtCursorCommitted(text);
+    return queueTextEdit(el, () => insertAtCursorCommitted(text));
+  };
+
+  const buildMessage = (
+    base?: SituationMessage,
+    text = input,
+  ): SituationMessage => {
     if (base && editKeepSpeaker) {
-      return { ...base, text: input.trim() };
+      return { ...base, text: text.trim() };
     }
     return {
       ...(base ?? blankMessage(speaker.role)),
       role: speaker.role,
       speakerId: speaker.speakerId,
       speakerName: speaker.role === 'CHARACTER' ? speaker.name : '',
-      text: input.trim(),
+      text: text.trim(),
     };
   };
 
-  const appliedMessages = (): SituationMessage[] => {
-    if (!input.trim()) return messages;
+  const appliedMessages = (text = input): SituationMessage[] => {
+    if (!text.trim()) return messages;
     if (editingIndex !== null && messages[editingIndex]) {
       return messages.map((m, i) =>
-        i === editingIndex ? buildMessage(m) : m,
+        i === editingIndex ? buildMessage(m, text) : m,
       );
     }
     if (atMax) return messages;
-    return [...messages, buildMessage()];
+    return [...messages, buildMessage(undefined, text)];
   };
 
   useImperativeHandle(ref, () => ({
@@ -511,14 +708,23 @@ const MessageChat = forwardRef<
     },
   }));
 
-  const send = () => {
-    if (!input.trim()) return;
+  const sendCommitted = async () => {
+    const el = inputRef.current;
+    const committed = el ? await commitComposition(el) : null;
+    const text = committed?.value ?? input;
+    if (!text.trim()) return;
     if (editingIndex === null && atMax) return;
-    onChange(appliedMessages());
+    onChange(appliedMessages(text));
     setEditingIndex(null);
     setEditKeepSpeaker(false);
     setInput('');
     focusInput();
+  };
+
+  const send = () => {
+    const el = inputRef.current;
+    if (!el) return sendCommitted();
+    return queueTextEdit(el, sendCommitted);
   };
 
   const startEdit = (idx: number) => {
@@ -889,6 +1095,7 @@ const MessageChat = forwardRef<
               : speaker.name
           }のメッセージを入力`}
           aria-label="メッセージ入力"
+          {...compositionHandlers()}
           onChange={(e) => setInput(e.target.value)}
         />
         <div className="situation-input-actions">
@@ -903,7 +1110,7 @@ const MessageChat = forwardRef<
               type="button"
               className="situation-user-chip"
               onMouseDown={(e) => e.preventDefault()}
-              onClick={() => insertAtCursor('{{user}}')}
+              onClick={() => void insertAtCursor('{{user}}')}
             >
               {'{{user}}'}
             </button>
@@ -915,7 +1122,7 @@ const MessageChat = forwardRef<
             aria-label="アスタリスクを入力"
             title="アスタリスクを入力"
             onMouseDown={(e) => e.preventDefault()}
-            onClick={() => insertAtCursor('*')}
+            onClick={() => void insertAtCursor('*')}
           >
             *
           </button>
@@ -926,7 +1133,7 @@ const MessageChat = forwardRef<
             title={editingIndex !== null ? '編集を反映' : '送信'}
             disabled={!input.trim() || (editingIndex === null && atMax)}
             onMouseDown={(e) => e.preventDefault()}
-            onClick={send}
+            onClick={() => void send()}
           >
             <IconSend size={21} />
           </button>
@@ -1008,7 +1215,7 @@ function SituationEditor({
             aria-label="閉じる"
             onClick={onClose}
           >
-            <IconClose size={26} />
+            <IconClose size={21} />
           </button>
           <strong>{title}</strong>
           <button
@@ -1024,16 +1231,18 @@ function SituationEditor({
             確認
           </button>
         </div>
-        <p className="situation-head-note">フキダシを長押しでコピー</p>
-        <p
-          className={
-            totalChars > limit
-              ? 'situation-head-count over'
-              : 'situation-head-count'
-          }
-        >
-          {fmt(totalChars)}/{fmt(limit)}字
-        </p>
+        <div className="situation-head-meta">
+          <p className="situation-head-note">フキダシを長押しでコピー</p>
+          <p
+            className={
+              totalChars > limit
+                ? 'situation-head-count over'
+                : 'situation-head-count'
+            }
+          >
+            {fmt(totalChars)}/{fmt(limit)}字
+          </p>
+        </div>
       </div>
 
       <MessageChat
@@ -1197,7 +1406,7 @@ function PlotIntroEditor({
         <label className="plot-intro-field">
           <span className="field-label">
             <span>
-              <span className="required-mark">＊</span>タイトル
+              タイトル
             </span>
           </span>
           <span className="plot-intro-title-box">
@@ -1261,16 +1470,18 @@ function PlotIntroEditor({
           </span>
         </label>
       </div>
-      <p
-        className={
-          totalChars > limit
-            ? 'situation-head-count over'
-            : 'situation-head-count'
-        }
-      >
-        {fmt(totalChars)}/{fmt(limit)}字
-      </p>
-      <p className="situation-head-note">フキダシを長押しでコピー</p>
+      <div className="situation-head-meta plot-intro-meta">
+        <p className="situation-head-note">フキダシを長押しでコピー</p>
+        <p
+          className={
+            totalChars > limit
+              ? 'situation-head-count over'
+              : 'situation-head-count'
+          }
+        >
+          {fmt(totalChars)}/{fmt(limit)}字
+        </p>
+      </div>
     </>
   );
 
@@ -1289,7 +1500,7 @@ function PlotIntroEditor({
             aria-label="閉じる"
             onClick={onClose}
           >
-            <IconClose size={26} />
+            <IconClose size={21} />
           </button>
           <strong>イントロ</strong>
           <button
@@ -1328,7 +1539,7 @@ function PlotIntroEditor({
                   title="ドラッグして並び替え"
                   {...chipDragHandlers(i)}
                 >
-                  <IconDragDots size={18} />
+                  <IconDragDots size={16} />
                 </span>
                 <button
                   type="button"
@@ -1411,11 +1622,26 @@ type FormatAction =
   | 'h2'
   | 'h3';
 
-function applyFormat(target: FormatTarget, action: FormatAction) {
+async function applyFormatCommitted(target: FormatTarget, action: FormatAction) {
   const { el, setValue } = target;
-  const start = el.selectionStart ?? el.value.length;
-  const end = el.selectionEnd ?? start;
-  const value = el.value;
+  const committed = await commitComposition(el);
+  const value = committed.value;
+  const wrapsSelection =
+    action === 'bold' ||
+    action === 'strike' ||
+    action === 'italic' ||
+    action === 'code' ||
+    action === 'link';
+  // 未確定文字は確定したものとして扱う。囲む書式では未確定範囲を対象にし、
+  // 単純挿入では未確定文字を消さず、その直後へ挿入する。
+  const start = committed.wasComposing
+    ? wrapsSelection
+      ? committed.compositionStart
+      : committed.compositionEnd
+    : committed.selectionStart;
+  const end = committed.wasComposing
+    ? committed.compositionEnd
+    : committed.selectionEnd;
   const selected = value.slice(start, end);
   let insert = '';
   let selStart = start;
@@ -1469,14 +1695,11 @@ function applyFormat(target: FormatTarget, action: FormatAction) {
       break;
   }
   setValue(value.slice(0, start) + insert + value.slice(end));
-  requestAnimationFrame(() => {
-    el.focus();
-    try {
-      el.setSelectionRange(selStart, selEnd);
-    } catch {
-      /* noop */
-    }
-  });
+  focusTextSelection(el, selStart, selEnd);
+}
+
+function applyFormat(target: FormatTarget, action: FormatAction) {
+  return queueTextEdit(target.el, () => applyFormatCommitted(target, action));
 }
 
 /** 紹介文タブの大きなテキストエリア（枠なし＋左下コピー＋右下文字数） */
@@ -1508,6 +1731,7 @@ function IntroTextArea({
         style={{ minHeight }}
         value={value}
         aria-label={label}
+        {...compositionHandlers()}
         onChange={(e) => onChange(e.target.value)}
         onFocus={() => {
           if (ref.current) {
@@ -1571,7 +1795,7 @@ function FormatBar({
   if (!visible) return null;
 
   const run = (action: FormatAction) => {
-    if (targetRef.current) applyFormat(targetRef.current, action);
+    if (targetRef.current) void applyFormat(targetRef.current, action);
   };
   const btn = (
     action: FormatAction,
@@ -2321,11 +2545,19 @@ export default function Editor({
   };
 
   // テキスト形式: カーソル位置へトーク挿入
-  const insertScriptToken = (token: string) => {
+  const insertScriptTokenCommitted = async (token: string) => {
     const el = scriptRef.current;
-    const start = el?.selectionStart ?? script.length;
-    const end = el?.selectionEnd ?? start;
-    const next = script.slice(0, start) + token + script.slice(end);
+    if (!el) return;
+    const committed = await commitComposition(el);
+    // 未確定文字があった場合は、それを消さず確定済みテキストの直後へ挿入する。
+    const start = committed.wasComposing
+      ? committed.compositionEnd
+      : committed.selectionStart;
+    const end = committed.wasComposing
+      ? committed.compositionEnd
+      : committed.selectionEnd;
+    const next =
+      committed.value.slice(0, start) + token + committed.value.slice(end);
     setScript(next);
     patch({
       introMessages: parseIntroScript(
@@ -2334,16 +2566,13 @@ export default function Editor({
         draft.introMessages,
       ).slice(0, INTRO_MAX_MESSAGES),
     });
-    requestAnimationFrame(() => {
-      if (!el) return;
-      el.focus();
-      const pos = start + token.length;
-      try {
-        el.setSelectionRange(pos, pos);
-      } catch {
-        /* noop */
-      }
-    });
+    focusTextSelection(el, start + token.length, start + token.length);
+  };
+
+  const insertScriptToken = (token: string) => {
+    const el = scriptRef.current;
+    if (!el) return Promise.resolve();
+    return queueTextEdit(el, () => insertScriptTokenCommitted(token));
   };
 
   // ブラウザの戻る操作: ダイアログ・サブ画面が開いていればまずそれを閉じる
@@ -2532,8 +2761,7 @@ export default function Editor({
               <Section title="">
                 <div className="form-card">
                   <Field
-                    required
-                    label="題名"
+                        label="題名"
                     value={draft.title}
                     limit={limits.plotTitleMax}
                     onCopy={() => copyField('題名', draft.title)}
@@ -2582,8 +2810,7 @@ export default function Editor({
                     }
                   >
                     <Field
-                      required
-                      label="名前"
+                            label="名前"
                       value={ch.name}
                       limit={limits.plotCharNameMax}
                       onCopy={() => copyField('名前', ch.name)}
@@ -2649,8 +2876,7 @@ export default function Editor({
                     }
                   >
                     <Field
-                      required
-                      label="名前"
+                            label="名前"
                       value={tp.name}
                       limit={limits.talkProfileNameMax}
                       onCopy={() => copyField('名前', tp.name)}
@@ -3006,13 +3232,9 @@ export default function Editor({
 
       {draft.category === 'LOREBOOK' && (
         <>
-          <Section
-            title="紹介文"
-            note="紹介文はAIに伝達されません。設定集の管理用として活用ください。"
-          >
+          <Section title="紹介文">
             <div className="form-card">
               <Field
-                required
                 label="設定集題名"
                 value={draft.title}
                 limit={limits.lorebookTitleMax}
@@ -3097,8 +3319,7 @@ export default function Editor({
                       .join(' ') || undefined;
                   return (
                 <Field
-                  required
-                  label="キーワード"
+                    label="キーワード"
                   value={item.keywords}
                   rows={3}
                   placeholder="キーワードを入力（例: A、B、C）"
@@ -3118,8 +3339,7 @@ export default function Editor({
                   );
                 })()}
                 <Field
-                  required
-                  label="内容"
+                    label="内容"
                   value={item.content}
                   rows={6}
                   limit={limits.lorebookItemContentMax}
@@ -3295,6 +3515,7 @@ export default function Editor({
                   value={script}
                   placeholder={'@: *情景の描写*\n\n@キャラ1: セリフを入力'}
                   aria-label="イントロ本文"
+                  {...compositionHandlers()}
                   onChange={(e) => {
                     setScript(e.target.value);
                     patch({
@@ -3322,7 +3543,7 @@ export default function Editor({
                   aria-label="アスタリスクを入力"
                   title="アスタリスクを入力"
                   onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => insertScriptToken('*')}
+                  onClick={() => void insertScriptToken('*')}
                 >
                   *
                 </button>
@@ -3337,7 +3558,7 @@ export default function Editor({
                       type="button"
                       className="standalone-speaker-chip"
                       onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => insertScriptToken('@: ')}
+                      onClick={() => void insertScriptToken('@: ')}
                     >
                       <span
                         className="situation-narrator-mark"
@@ -3354,7 +3575,7 @@ export default function Editor({
                         className="standalone-speaker-chip"
                         onMouseDown={(e) => e.preventDefault()}
                         onClick={() =>
-                          insertScriptToken(
+                          void insertScriptToken(
                             `@${c.name.trim() || `キャラクター${i + 1}`}: `,
                           )
                         }
