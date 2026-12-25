@@ -49,6 +49,8 @@ import {
   IconCode,
   IconCopy,
   IconDotsVertical,
+  IconDragDots,
+  IconEdit,
   IconExport,
   IconLink,
   IconList,
@@ -419,6 +421,465 @@ function ChatComposer({
         <p className="hint">
           {messages.length} / {maxMessages}件
         </p>
+      )}
+    </div>
+  );
+}
+
+/** キーボード表示分だけ下端を持ち上げるためのオフセット（visualViewport追従） */
+function useKeyboardInset(enabled: boolean): number {
+  const [inset, setInset] = useState(0);
+  useEffect(() => {
+    if (!enabled) {
+      setInset(0);
+      return;
+    }
+    const vv = window.visualViewport;
+    const update = () => {
+      setInset(
+        vv ? Math.max(0, window.innerHeight - vv.height - vv.offsetTop) : 0,
+      );
+    };
+    update();
+    vv?.addEventListener('resize', update);
+    vv?.addEventListener('scroll', update);
+    window.addEventListener('resize', update);
+    return () => {
+      vv?.removeEventListener('resize', update);
+      vv?.removeEventListener('scroll', update);
+      window.removeEventListener('resize', update);
+    };
+  }, [enabled]);
+  return inset;
+}
+
+/**
+ * 状況例の全画面編集（アプリ版仕様）。
+ * フキダシ長押しコピー、編集/削除ボタン（削除は確認あり）、
+ * 話者タブ＋{{user}}/*挿入＋送信の下部パネル。
+ * 文字数は状況例1〜5の合算（otherTotal＋編集中の下書き含む）。
+ */
+function SituationEditor({
+  title,
+  example,
+  otherTotal,
+  limit,
+  speakers,
+  onChange,
+  onClose,
+  onConfirm,
+  onToast,
+}: {
+  title: string;
+  example: SituationExample;
+  /** 他の状況例の文字数合計 */
+  otherTotal: number;
+  limit: number;
+  speakers: SpeakerOption[];
+  onChange: (example: SituationExample) => void;
+  onClose: () => void;
+  onConfirm: (example: SituationExample) => void;
+  onToast: (message: string) => void;
+}) {
+  const messages = example.messages;
+  const [speakerKey, setSpeakerKey] = useState<string>(
+    speakers.find((s) => s.role === 'CHARACTER')?.key ??
+      speakers[0]?.key ??
+      'NARRATOR',
+  );
+  const [input, setInput] = useState('');
+  const [editingIndex, setEditingIndex] = useState<number | null>(null);
+  const [deleteIndex, setDeleteIndex] = useState<number | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const messagesRef = useRef<HTMLDivElement | null>(null);
+  const keyboardInset = useKeyboardInset(true);
+
+  const speaker =
+    speakers.find((s) => s.key === speakerKey) ?? speakers[0] ?? narratorSpeaker;
+
+  const messagesTotal = messages.reduce((sum, m) => sum + m.text.length, 0);
+  const inputDelta =
+    editingIndex !== null && messages[editingIndex]
+      ? input.length - messages[editingIndex].text.length
+      : input.length;
+  const totalChars = otherTotal + messagesTotal + inputDelta;
+
+  useEffect(() => {
+    const el = messagesRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [messages.length]);
+
+  const focusInput = (atEnd = true) => {
+    requestAnimationFrame(() => {
+      const el = inputRef.current;
+      if (!el) return;
+      el.focus();
+      if (atEnd) {
+        const pos = el.value.length;
+        try {
+          el.setSelectionRange(pos, pos);
+        } catch {
+          /* noop */
+        }
+      }
+    });
+  };
+
+  const insertAtCursor = (text: string) => {
+    const el = inputRef.current;
+    const start = el?.selectionStart ?? input.length;
+    const end = el?.selectionEnd ?? start;
+    setInput(input.slice(0, start) + text + input.slice(end));
+    requestAnimationFrame(() => {
+      if (!el) return;
+      el.focus();
+      const pos = start + text.length;
+      try {
+        el.setSelectionRange(pos, pos);
+      } catch {
+        /* noop */
+      }
+    });
+  };
+
+  const buildMessage = (base?: SituationMessage): SituationMessage => ({
+    ...(base ?? blankMessage(speaker.role)),
+    role: speaker.role,
+    speakerId: speaker.speakerId,
+    speakerName: speaker.role === 'CHARACTER' ? speaker.name : '',
+    text: input.trim(),
+  });
+
+  const send = () => {
+    if (!input.trim()) return;
+    if (editingIndex !== null && messages[editingIndex]) {
+      onChange({
+        ...example,
+        messages: messages.map((m, i) =>
+          i === editingIndex ? buildMessage(m) : m,
+        ),
+      });
+      setEditingIndex(null);
+    } else {
+      onChange({ ...example, messages: [...messages, buildMessage()] });
+    }
+    setInput('');
+    focusInput();
+  };
+
+  const startEdit = (idx: number) => {
+    const m = messages[idx];
+    if (!m) return;
+    const match =
+      m.role === 'CHARACTER'
+        ? (speakers.find(
+            (s) => s.role === 'CHARACTER' && s.speakerId && s.speakerId === m.speakerId,
+          ) ??
+          speakers.find(
+            (s) => s.role === 'CHARACTER' && s.name === m.speakerName.trim(),
+          ) ??
+          speakers.find((s) => s.role === 'CHARACTER'))
+        : speakers.find((s) => s.role === m.role);
+    if (match) setSpeakerKey(match.key);
+    setEditingIndex(idx);
+    setInput(m.text);
+    focusInput();
+  };
+
+  const cancelEdit = () => {
+    setEditingIndex(null);
+    setInput('');
+    focusInput();
+  };
+
+  const confirmDelete = () => {
+    if (deleteIndex === null) return;
+    onChange({
+      ...example,
+      messages: messages.filter((_, i) => i !== deleteIndex),
+    });
+    if (editingIndex === deleteIndex) {
+      setEditingIndex(null);
+      setInput('');
+    } else if (editingIndex !== null && editingIndex > deleteIndex) {
+      setEditingIndex(editingIndex - 1);
+    }
+    setDeleteIndex(null);
+  };
+
+  const handleConfirm = () => {
+    // 入力欄に未送信の下書きがあれば反映してから確定する
+    if (input.trim()) {
+      if (editingIndex !== null && messages[editingIndex]) {
+        onConfirm({
+          ...example,
+          messages: messages.map((m, i) =>
+            i === editingIndex ? buildMessage(m) : m,
+          ),
+        });
+        return;
+      }
+      onConfirm({ ...example, messages: [...messages, buildMessage()] });
+      return;
+    }
+    onConfirm(example);
+  };
+
+  // フキダシ長押しコピー
+  const longPressTimer = useRef<number | null>(null);
+  const longPressStart = useRef<{ x: number; y: number } | null>(null);
+  const lastCopyAt = useRef(0);
+  const copyMessage = (text: string) => {
+    const now = Date.now();
+    if (now - lastCopyAt.current < 800) return;
+    lastCopyAt.current = now;
+    void copyText(text).then((ok) =>
+      onToast(ok ? 'メッセージをコピーしました' : 'コピーできませんでした'),
+    );
+  };
+  const clearLongPress = () => {
+    if (longPressTimer.current !== null) {
+      window.clearTimeout(longPressTimer.current);
+      longPressTimer.current = null;
+    }
+    longPressStart.current = null;
+  };
+  const longPressHandlers = (text: string) => ({
+    onPointerDown: (e: React.PointerEvent) => {
+      if (e.button !== undefined && e.button !== 0) return;
+      clearLongPress();
+      longPressStart.current = { x: e.clientX, y: e.clientY };
+      longPressTimer.current = window.setTimeout(() => {
+        longPressTimer.current = null;
+        copyMessage(text);
+      }, 550);
+    },
+    onPointerMove: (e: React.PointerEvent) => {
+      const start = longPressStart.current;
+      if (!start) return;
+      if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 10) {
+        clearLongPress();
+      }
+    },
+    onPointerUp: clearLongPress,
+    onPointerLeave: clearLongPress,
+    onPointerCancel: clearLongPress,
+    onContextMenu: (e: React.MouseEvent) => {
+      e.preventDefault();
+      clearLongPress();
+      copyMessage(text);
+    },
+  });
+
+  const speakerLabel = (m: SituationMessage): string => {
+    if (m.role === 'CHARACTER') {
+      const match = speakers.find(
+        (s) =>
+          s.role === 'CHARACTER' &&
+          ((s.speakerId && s.speakerId === m.speakerId) ||
+            s.name === m.speakerName.trim()),
+      );
+      return match?.name ?? (m.speakerName.trim() || 'キャラクター1');
+    }
+    return m.role === 'USER' ? 'ユーザー' : 'ナレーター';
+  };
+
+  return (
+    <div
+      className="fullscreen-editor situation-editor"
+      role="dialog"
+      aria-label="状況例編集"
+      style={{ bottom: keyboardInset }}
+    >
+      <div className="situation-head">
+        <div className="situation-head-row">
+          <button
+            type="button"
+            className="icon-button"
+            aria-label="閉じる"
+            onClick={onClose}
+          >
+            <IconClose size={26} />
+          </button>
+          <strong>{title}</strong>
+          <button
+            type="button"
+            className="situation-confirm"
+            onClick={handleConfirm}
+          >
+            確認
+          </button>
+        </div>
+        <p className="situation-head-note">フキダシを長押しでコピー</p>
+        <p
+          className={
+            totalChars > limit
+              ? 'situation-head-count over'
+              : 'situation-head-count'
+          }
+        >
+          {fmt(totalChars)}/{fmt(limit)}字
+        </p>
+      </div>
+
+      <div className="situation-messages" ref={messagesRef}>
+        {messages.length === 0 ? (
+          <p className="chat-empty">下の入力欄からメッセージを追加できます</p>
+        ) : (
+          messages.map((m, idx) => {
+            const isUser = m.role === 'USER';
+            const actions = (
+              <span className="situation-actions">
+                <button
+                  type="button"
+                  className="situation-action-button"
+                  aria-label="メッセージを編集"
+                  title="編集"
+                  onClick={() => startEdit(idx)}
+                >
+                  <IconEdit size={19} />
+                </button>
+                <button
+                  type="button"
+                  className="situation-action-button"
+                  aria-label="メッセージを削除"
+                  title="削除"
+                  onClick={() => setDeleteIndex(idx)}
+                >
+                  <IconTrash size={19} />
+                </button>
+              </span>
+            );
+            return (
+              <div
+                className={`situation-row role-${m.role.toLowerCase()}${
+                  editingIndex === idx ? ' editing' : ''
+                }`}
+                key={m.id}
+              >
+                <span className="situation-drag" aria-hidden="true">
+                  <IconDragDots size={20} />
+                </span>
+                {isUser && actions}
+                <span className="situation-bubble-wrap">
+                  {m.role === 'CHARACTER' && (
+                    <span className="situation-speaker-label">
+                      {speakerLabel(m)}
+                    </span>
+                  )}
+                  <span
+                    className="situation-bubble"
+                    title="長押しでコピー"
+                    {...longPressHandlers(m.text)}
+                  >
+                    {m.role === 'NARRATOR' && (
+                      <span className="situation-narrator-mark" aria-hidden="true">
+                        ≡
+                      </span>
+                    )}
+                    <span className="situation-bubble-text">{m.text}</span>
+                  </span>
+                </span>
+                {!isUser && actions}
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      <div className="situation-input-panel">
+        <div className="situation-speaker-tabs" role="tablist" aria-label="話者">
+          {speakers.map((s) => (
+            <button
+              key={s.key}
+              type="button"
+              role="tab"
+              aria-selected={speaker.key === s.key}
+              className={
+                speaker.key === s.key
+                  ? 'situation-speaker-tab active'
+                  : 'situation-speaker-tab'
+              }
+              onClick={() => setSpeakerKey(s.key)}
+            >
+              {s.role === 'NARRATOR' && (
+                <span className="situation-narrator-mark" aria-hidden="true">
+                  ≡
+                </span>
+              )}
+              {s.name}
+            </button>
+          ))}
+        </div>
+        {editingIndex !== null && (
+          <div className="situation-editing-bar">
+            <span>メッセージを編集中</span>
+            <button type="button" onClick={cancelEdit}>
+              キャンセル
+            </button>
+          </div>
+        )}
+        <textarea
+          ref={inputRef}
+          className="situation-input"
+          value={input}
+          rows={Math.min(4, Math.max(1, input.split('\n').length))}
+          placeholder={`${speaker.name}のメッセージを入力`}
+          aria-label="メッセージ入力"
+          onChange={(e) => setInput(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              send();
+            }
+          }}
+        />
+        <div className="situation-input-actions">
+          <button
+            type="button"
+            className="situation-user-chip"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => insertAtCursor('{{user}}')}
+          >
+            {'{{user}}'}
+          </button>
+          <span className="spacer" />
+          <button
+            type="button"
+            className="situation-asterisk"
+            aria-label="アスタリスクを入力"
+            title="アスタリスクを入力"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => insertAtCursor('*')}
+          >
+            *
+          </button>
+          <button
+            type="button"
+            className="situation-send"
+            aria-label={editingIndex !== null ? '編集を反映' : '送信'}
+            title={editingIndex !== null ? '編集を反映' : '送信'}
+            disabled={!input.trim()}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={send}
+          >
+            <IconSend size={21} />
+          </button>
+        </div>
+      </div>
+
+      {deleteIndex !== null && (
+        <Modal title="削除しますか？" onClose={() => setDeleteIndex(null)}>
+          <p>このメッセージを削除します。</p>
+          <div className="modal-actions">
+            <button type="button" onClick={() => setDeleteIndex(null)}>
+              いいえ
+            </button>
+            <button type="button" className="primary danger" onClick={confirmDelete}>
+              はい
+            </button>
+          </div>
+        </Modal>
       )}
     </div>
   );
@@ -1229,6 +1690,7 @@ export default function Editor({
                       label="名前"
                       value={ch.name}
                       limit={limits.plotCharNameMax}
+                      onCopy={() => copyField('名前', ch.name)}
                       onChange={(v) =>
                         patch({
                           characters: draft.characters.map((c, i) =>
@@ -1242,6 +1704,7 @@ export default function Editor({
                       value={ch.detail}
                       rows={6}
                       counterText={`${fmt(ch.detail.length)}文字`}
+                      onCopy={() => copyField('プロフィール', ch.detail)}
                       onChange={(v) =>
                         patch({
                           characters: draft.characters.map((c, i) =>
@@ -1282,6 +1745,7 @@ export default function Editor({
                       label="名前"
                       value={tp.name}
                       limit={limits.talkProfileNameMax}
+                      onCopy={() => copyField('名前', tp.name)}
                       onChange={(v) =>
                         patch({
                           talkProfiles: draft.talkProfiles.map((t, i) =>
@@ -1295,6 +1759,7 @@ export default function Editor({
                       value={tp.shortIntro}
                       rows={2}
                       limit={limits.talkProfileShortIntroMax}
+                      onCopy={() => copyField('簡単な紹介', tp.shortIntro)}
                       onChange={(v) =>
                         patch({
                           talkProfiles: draft.talkProfiles.map((t, i) =>
@@ -1308,6 +1773,7 @@ export default function Editor({
                       value={tp.description}
                       rows={5}
                       limit={limits.talkProfileDescMax}
+                      onCopy={() => copyField('説明', tp.description)}
                       onChange={(v) =>
                         patch({
                           talkProfiles: draft.talkProfiles.map((t, i) =>
@@ -1585,6 +2051,7 @@ export default function Editor({
                 value={draft.title}
                 limit={limits.lorebookTitleMax}
                 placeholder="設定集1"
+                onCopy={() => copyField('設定集題名', draft.title)}
                 onChange={(v) => patch({ title: v })}
               />
               <Field
@@ -1593,6 +2060,7 @@ export default function Editor({
                 rows={3}
                 limit={limits.lorebookDescMax}
                 placeholder="設定集の簡単な紹介（任意）"
+                onCopy={() => copyField('簡単な紹介', draft.description)}
                 onChange={(v) => patch({ description: v })}
               />
             </div>
@@ -1623,6 +2091,7 @@ export default function Editor({
                   value={item.title}
                   limit={limits.lorebookItemTitleMax}
                   placeholder="例1"
+                  onCopy={() => copyField('題名', item.title)}
                   onChange={(v) =>
                     patch({
                       lorebookItems: draft.lorebookItems.map((it, i) =>
@@ -1639,6 +2108,7 @@ export default function Editor({
                   placeholder="キーワードを入力（例: A、B、C）"
                   note={`各${LOREBOOK_ITEM_MAX_KEYWORD_LENGTH}字以内、最大${LOREBOOK_ITEM_MAX_KEYWORDS}個まで`}
                   counterText={`${parsedKeywords(item).length}/${LOREBOOK_ITEM_MAX_KEYWORDS}個`}
+                  onCopy={() => copyField('キーワード', item.keywords)}
                   onTip={() => setTipOpen(true)}
                   onChange={(v) =>
                     patch({
@@ -1655,6 +2125,7 @@ export default function Editor({
                   rows={6}
                   limit={limits.lorebookItemContentMax}
                   placeholder="500文字以内で内容を入力"
+                  onCopy={() => copyField('内容', item.content)}
                   onChange={(v) =>
                     patch({
                       lorebookItems: draft.lorebookItems.map((it, i) =>
@@ -1897,81 +2368,48 @@ export default function Editor({
       )}
 
       {situationEdit && (
-        <div className="fullscreen-editor" role="dialog" aria-label="状況例編集">
-          <div className="fullscreen-head">
-            <button
-              type="button"
-              className="icon-button"
-              aria-label="閉じる"
-              onClick={() => setSituationEdit(null)}
-            >
-              <IconClose size={22} />
-            </button>
-            <strong>
-              状況例 {(situationEdit.index ?? draft.situationExamples.length) + 1}
-            </strong>
-            <span className="spacer" />
-            <span className="hint">
-              {fmt(
-                draft.situationExamples.reduce(
-                  (sum, ex, i) =>
-                    i === situationEdit.index
-                      ? sum
-                      : sum + ex.messages.reduce((s, m) => s + m.text.length, 0),
-                  0,
-                ) +
-                  situationEdit.example.messages.reduce(
-                    (s, m) => s + m.text.length,
-                    0,
+        <SituationEditor
+          title={`状況例 ${(situationEdit.index ?? draft.situationExamples.length) + 1}`}
+          example={situationEdit.example}
+          otherTotal={draft.situationExamples.reduce(
+            (sum, ex, i) =>
+              i === situationEdit.index
+                ? sum
+                : sum + ex.messages.reduce((s, m) => s + m.text.length, 0),
+            0,
+          )}
+          limit={limits.situationTotalMax}
+          speakers={plotSpeakers}
+          onChange={(example) => setSituationEdit({ ...situationEdit, example })}
+          onClose={() => setSituationEdit(null)}
+          onToast={onToast}
+          onConfirm={(example) => {
+            const isEmpty = example.messages.every((m) => !m.text.trim());
+            if (!isEmpty) {
+              if (situationEdit.index === null) {
+                patch({
+                  situationExamples: [
+                    ...draft.situationExamples,
+                    example,
+                  ].slice(0, PLOT_MAX_SITUATION_EXAMPLES),
+                });
+              } else {
+                patch({
+                  situationExamples: draft.situationExamples.map((s, i) =>
+                    i === situationEdit.index ? example : s,
                   ),
-              )}
-              /{fmt(limits.situationTotalMax)}字
-            </span>
-            <button
-              type="button"
-              className="primary"
-              onClick={() => {
-                const ex = situationEdit.example;
-                const isEmpty = ex.messages.every((m) => !m.text.trim());
-                if (!isEmpty) {
-                  if (situationEdit.index === null) {
-                    patch({
-                      situationExamples: [...draft.situationExamples, ex].slice(
-                        0,
-                        PLOT_MAX_SITUATION_EXAMPLES,
-                      ),
-                    });
-                  } else {
-                    patch({
-                      situationExamples: draft.situationExamples.map((s, i) =>
-                        i === situationEdit.index ? ex : s,
-                      ),
-                    });
-                  }
-                } else if (situationEdit.index !== null) {
-                  patch({
-                    situationExamples: draft.situationExamples.filter(
-                      (_, i) => i !== situationEdit.index,
-                    ),
-                  });
-                }
-                setSituationEdit(null);
-              }}
-            >
-              確認
-            </button>
-          </div>
-          <ChatComposer
-            messages={situationEdit.example.messages}
-            speakers={plotSpeakers}
-            onChange={(messages) =>
-              setSituationEdit({
-                ...situationEdit,
-                example: { ...situationEdit.example, messages },
-              })
+                });
+              }
+            } else if (situationEdit.index !== null) {
+              patch({
+                situationExamples: draft.situationExamples.filter(
+                  (_, i) => i !== situationEdit.index,
+                ),
+              });
             }
-          />
-        </div>
+            setSituationEdit(null);
+          }}
+        />
       )}
 
       {introEdit &&
