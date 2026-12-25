@@ -685,7 +685,7 @@ button.toggle-switch.on:active:not(:disabled) { background: var(--primary); }
 }
 .progress-track { flex: 1; height: 4px; border-radius: 999px; background: var(--surface-high); overflow: hidden; }
 .progress-fill { display: block; height: 100%; background: var(--cat); border-radius: 999px; }
-.section-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.section-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
 .section-reorder-button {
   flex: none; margin-top: 8px; padding: 7px 16px; border-radius: 999px;
   border: 1px solid var(--border); background: var(--surface-low);
