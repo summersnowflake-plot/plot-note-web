@@ -1626,18 +1626,12 @@ async function applyFormatCommitted(target: FormatTarget, action: FormatAction) 
   const { el, setValue } = target;
   const committed = await commitComposition(el);
   const value = committed.value;
-  const wrapsSelection =
-    action === 'bold' ||
-    action === 'strike' ||
-    action === 'italic' ||
-    action === 'code' ||
-    action === 'link';
-  // 未確定文字は確定したものとして扱う。囲む書式では未確定範囲を対象にし、
-  // 単純挿入では未確定文字を消さず、その直後へ挿入する。
+  // 未確定文字がある場合はまず確定させ、確定した文字は範囲選択も
+  // 囲みもせずそのまま残す。Markdown記号は確定文字の直後へ挿入し、
+  // 太字・斜体等ではカーソルを記号の中央へ合わせる（wrap参照）。
+  // 未確定文字が無い場合のみ、通常の選択範囲を囲む。
   const start = committed.wasComposing
-    ? wrapsSelection
-      ? committed.compositionStart
-      : committed.compositionEnd
+    ? committed.compositionEnd
     : committed.selectionStart;
   const end = committed.wasComposing
     ? committed.compositionEnd
