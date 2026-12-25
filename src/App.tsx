@@ -51,7 +51,14 @@ const CATEGORY_META: Record<
   PROFILE: { color: '#C95C3F', navLabel: 'プロフ', icon: (n = 24) => <IconPerson size={n} /> },
   INTRO: { color: '#8B5CF6', navLabel: 'イントロ', icon: (n = 24) => <IconFeather size={n} /> },
 };
-import { LimitsForm, Modal, downloadTextFile, readFileText } from './components';
+import {
+  ExportDialog,
+  LimitsForm,
+  Modal,
+  downloadTextFile,
+  readFileText,
+  suppressFlushIds,
+} from './components';
 import {
   AppBackupData,
   buildBackupFileName,
@@ -61,7 +68,6 @@ import {
   exportEntryJson,
   parseBackup,
   parseImport,
-  parseIntroScript,
   remapBackupIds,
   sanitizeEntry,
   sanitizeFolder,
@@ -77,7 +83,6 @@ import {
 } from './store';
 import {
   CATEGORIES,
-  CATEGORY_TEMPLATES,
   Category,
   CharLimits,
   DEFAULT_CHAR_LIMITS,
@@ -106,6 +111,7 @@ interface ConfirmState {
   title: string;
   message: string;
   confirmLabel: string;
+  cancelLabel?: string;
   onConfirm: () => void;
 }
 
@@ -114,6 +120,8 @@ interface PromptState {
   label: string;
   initial: string;
   maxLength?: number;
+  confirmLabel?: string;
+  placeholder?: string;
   onSubmit: (value: string) => void;
 }
 
@@ -230,7 +238,16 @@ export default function App() {
   const [confirm, setConfirm] = useState<ConfirmState | null>(null);
   const [prompt, setPrompt] = useState<PromptState | null>(null);
   const [promptValue, setPromptValue] = useState('');
-  const [moveTarget, setMoveTarget] = useState<string[] | null>(null);
+  const [moveTarget, setMoveTarget] = useState<{
+    ids: string[];
+    fromFolderId: string;
+  } | null>(null);
+  const [fabOpen, setFabOpen] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [createTitle, setCreateTitle] = useState('');
+  const [createSubtitle, setCreateSubtitle] = useState('');
+  const [createError, setCreateError] = useState(false);
+  const [exportTarget, setExportTarget] = useState<PlotEntry | null>(null);
   const [toast, setToast] = useState('');
   const [dragId, setDragId] = useState<string | null>(null);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
@@ -284,6 +301,17 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem(SORT_KEY, JSON.stringify(sort));
   }, [sort]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setFabOpen(false);
+        setOpenMenuId(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   // ゲストデータ読み込み
   useEffect(() => {
@@ -768,7 +796,7 @@ export default function App() {
   };
 
   // ---------- エントリー操作 ----------
-  const handleCreateEntry = async () => {
+  const handleCreateEntry = async (title: string, subtitle: string) => {
     const siblings = entries.filter(
       (e) => e.category === category && e.folderId === openFolderId,
     );
@@ -777,28 +805,29 @@ export default function App() {
       siblings.reduce((max, e) => Math.max(max, e.sortOrder), 0) + 1000,
     );
     entry.folderId = openFolderId;
-    const label = CATEGORIES.find((c) => c.key === category)?.label ?? '';
-    entry.title = `新規${label}`;
+    entry.title = title.trim();
     if (category === 'PLOT') {
-      entry.description = CATEGORY_TEMPLATES.PLOT;
       entry.characters = [blankCharacter()];
       entry.talkProfiles = [blankTalkProfile()];
     } else if (category === 'LOREBOOK') {
-      entry.lorebookItems = [
-        { ...blankLorebookItem(), content: CATEGORY_TEMPLATES.LOREBOOK },
-      ];
-    } else if (category === 'PROFILE') {
-      entry.content = CATEGORY_TEMPLATES.PROFILE;
-    } else {
-      entry.content = CATEGORY_TEMPLATES.INTRO;
-      entry.introMessages = parseIntroScript(CATEGORY_TEMPLATES.INTRO, []);
+      entry.description = subtitle.trim();
+      entry.subtitle = subtitle.trim().slice(0, 500);
+      entry.lorebookItems = [blankLorebookItem()];
     }
     try {
       await createEntryDoc(entry);
+      setCreateOpen(false);
       setSelectedId(entry.id);
     } catch {
       showToast('作成に失敗しました');
     }
+  };
+
+  const openCreateDialog = () => {
+    setCreateTitle('');
+    setCreateSubtitle('');
+    setCreateError(false);
+    setCreateOpen(true);
   };
 
   const handleDuplicate = async (source: PlotEntry) => {
@@ -809,10 +838,7 @@ export default function App() {
     clone.title = `${source.title}${suffix}`.slice(0, 500);
     clone.createdAtMs = Date.now();
     clone.updatedAtMs = Date.now();
-    clone.sortOrder =
-      entries
-        .filter((e) => e.category === source.category && e.folderId === source.folderId)
-        .reduce((max, e) => Math.max(max, e.sortOrder), 0) + 1000;
+    clone.sortOrder = source.sortOrder + 1;
     // サブモデルのIDも振り直す（メッセージの話者参照を付け替える）
     const charIdMap = new Map<string, string>();
     clone.characters = clone.characters.map((c) => {
@@ -903,6 +929,8 @@ export default function App() {
       label: 'フォルダ名',
       initial: '',
       maxLength: FOLDER_MAX_NAME_LENGTH,
+      confirmLabel: '作成',
+      placeholder: 'フォルダ名',
       onSubmit: (value) => {
         const name = value.trim().slice(0, FOLDER_MAX_NAME_LENGTH);
         if (!name) return;
@@ -912,10 +940,12 @@ export default function App() {
           category,
           name,
           sortOrder:
-            siblings.reduce((max, f) => Math.max(max, f.sortOrder), 0) + 1000,
+            siblings.reduce((min, f) => Math.min(min, f.sortOrder), 0) - 1000,
           createdAtMs: Date.now(),
           updatedAtMs: Date.now(),
-        }).catch(() => showToast('フォルダの作成に失敗しました'));
+        })
+          .then(() => showToast('フォルダを作成しました'))
+          .catch(() => showToast('フォルダの作成に失敗しました'));
       },
     });
   };
@@ -926,6 +956,7 @@ export default function App() {
       label: 'フォルダ名',
       initial: folder.name,
       maxLength: FOLDER_MAX_NAME_LENGTH,
+      confirmLabel: '変更',
       onSubmit: (value) => {
         const name = value.trim().slice(0, FOLDER_MAX_NAME_LENGTH);
         if (!name) return;
@@ -939,8 +970,8 @@ export default function App() {
   const handleUnassignFolder = (folder: PlotFolder) => {
     setConfirm({
       title: 'フォルダを解除',
-      message: `フォルダ「${folder.name}」を解除しますか？ 中のエントリーはルートへ戻ります。`,
-      confirmLabel: '解除する',
+      message: `フォルダ「${folder.name}」を解除しますか？ 中の項目はトップ階層に移動します。`,
+      confirmLabel: '解除',
       onConfirm: () => {
         void (async () => {
           try {
@@ -949,12 +980,9 @@ export default function App() {
               await saveEntry({
                 ...entry,
                 folderId: '',
-                sortOrder: 0,
                 updatedAtMs: Date.now(),
               });
             }
-            await deleteFolderDoc(folder.id);
-            if (openFolderId === folder.id) setOpenFolderId('');
             showToast('フォルダを解除しました');
           } catch {
             showToast('フォルダの解除に失敗しました');
@@ -965,25 +993,46 @@ export default function App() {
   };
 
   const handleDeleteFolder = (folder: PlotFolder) => {
-    const inside = entries.filter((e) => e.folderId === folder.id);
     setConfirm({
-      title: 'フォルダを削除',
-      message: `フォルダ「${folder.name}」を中のエントリー${inside.length}件ごと削除しますか？ この操作は取り消せません。`,
-      confirmLabel: '削除する',
+      title: 'フォルダを削除しますか？',
+      message: 'フォルダ内の項目は削除されず、トップ階層に移動します。',
+      confirmLabel: 'はい',
+      cancelLabel: 'いいえ',
       onConfirm: () => {
         void (async () => {
           try {
-            await deleteEntries(inside.map((e) => e.id));
+            const inside = entries.filter((e) => e.folderId === folder.id);
+            for (const entry of inside) {
+              await saveEntry({
+                ...entry,
+                folderId: '',
+                updatedAtMs: Date.now(),
+              });
+            }
             await deleteFolderDoc(folder.id);
             if (openFolderId === folder.id) setOpenFolderId('');
-            if (selectedId && inside.some((e) => e.id === selectedId)) {
-              setSelectedId(null);
-            }
             showToast('フォルダを削除しました');
           } catch {
             showToast('フォルダの削除に失敗しました');
           }
         })();
+      },
+    });
+  };
+
+  const requestDeleteEntry = (entry: PlotEntry) => {
+    suppressFlushIds.add(entry.id);
+    setConfirm({
+      title: '削除しますか？',
+      message: `「${entry.title}」を削除します。この操作は取り消せません。`,
+      confirmLabel: '削除',
+      onConfirm: () => {
+        void deleteEntries([entry.id])
+          .then(() => {
+            if (selectedId === entry.id) setSelectedId(null);
+            showToast('削除しました');
+          })
+          .catch(() => showToast('削除に失敗しました'));
       },
     });
   };
@@ -1040,8 +1089,8 @@ export default function App() {
     setOpenFolderId('');
     setChecked(new Set());
     setSelectMode(false);
-    setSearchQuery('');
-    setPanel(null);
+    setFabOpen(false);
+    setOpenMenuId(null);
   };
 
   const toggleChecked = (id: string) => {
@@ -1122,7 +1171,7 @@ export default function App() {
           <p>{confirm.message}</p>
           <div className="modal-actions">
             <button type="button" onClick={() => setConfirm(null)}>
-              キャンセル
+              {confirm.cancelLabel ?? 'キャンセル'}
             </button>
             <button
               type="button"
@@ -1142,20 +1191,28 @@ export default function App() {
         <Modal title={prompt.title} onClose={() => setPrompt(null)}>
           <label className="field">
             <span className="field-label">{prompt.label}</span>
-            <input
-              type="text"
-              value={promptValue}
-              maxLength={prompt.maxLength}
-              autoFocus
-              onChange={(e) => setPromptValue(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && promptValue.trim()) {
-                  const submit = prompt.onSubmit;
-                  setPrompt(null);
-                  submit(promptValue);
-                }
-              }}
-            />
+            <span className="field-box">
+              <input
+                type="text"
+                value={promptValue}
+                maxLength={prompt.maxLength}
+                placeholder={prompt.placeholder}
+                autoFocus
+                onChange={(e) => setPromptValue(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && promptValue.trim()) {
+                    const submit = prompt.onSubmit;
+                    setPrompt(null);
+                    submit(promptValue);
+                  }
+                }}
+              />
+              {prompt.maxLength !== undefined && (
+                <span className="char-count">
+                  {promptValue.length}/{prompt.maxLength}
+                </span>
+              )}
+            </span>
           </label>
           <div className="modal-actions">
             <button type="button" onClick={() => setPrompt(null)}>
@@ -1171,38 +1228,293 @@ export default function App() {
                 submit(promptValue);
               }}
             >
-              OK
+              {prompt.confirmLabel ?? 'OK'}
             </button>
           </div>
         </Modal>
       )}
+      {createOpen &&
+        (() => {
+          const config = {
+            PLOT: {
+              title: '新しいプロットを追加',
+              label: '題名',
+              placeholder: '',
+              max: defaultLimits.plotTitleMax,
+            },
+            LOREBOOK: {
+              title: '新しい設定集を追加',
+              label: '設定集題名',
+              placeholder: '設定集1',
+              max: defaultLimits.lorebookTitleMax,
+            },
+            PROFILE: {
+              title: '新しいプロフを追加',
+              label: 'メモ（一覧に表示する名前）',
+              placeholder: '',
+              max: 120,
+            },
+            INTRO: {
+              title: '新しいイントロを追加',
+              label: 'メモ（一覧に表示する名前）',
+              placeholder: '',
+              max: 20,
+            },
+          }[category];
+          return (
+            <Modal title={config.title} onClose={() => setCreateOpen(false)}>
+              <label className="field">
+                <span className="field-label">{config.label}</span>
+                <span
+                  className={createError ? 'field-box field-error' : 'field-box'}
+                >
+                  <input
+                    type="text"
+                    value={createTitle}
+                    maxLength={config.max}
+                    placeholder={config.placeholder}
+                    autoFocus
+                    onChange={(e) => {
+                      setCreateTitle(e.target.value);
+                      if (e.target.value.trim()) setCreateError(false);
+                    }}
+                  />
+                  <span className={createError ? 'char-count over' : 'char-count'}>
+                    {createError
+                      ? 'タイトル・メモを入力してください'
+                      : `${createTitle.length}/${config.max}`}
+                  </span>
+                </span>
+              </label>
+              {category === 'LOREBOOK' && (
+                <label className="field">
+                  <span className="field-label">簡単な紹介（任意）</span>
+                  <span className="field-box">
+                    <input
+                      type="text"
+                      value={createSubtitle}
+                      maxLength={defaultLimits.lorebookDescMax}
+                      placeholder="設定集の簡単な紹介（50文字以内）"
+                      onChange={(e) => setCreateSubtitle(e.target.value)}
+                    />
+                    <span className="char-count">
+                      {createSubtitle.length}/{defaultLimits.lorebookDescMax}
+                    </span>
+                  </span>
+                </label>
+              )}
+              <div className="modal-actions">
+                <button type="button" onClick={() => setCreateOpen(false)}>
+                  キャンセル
+                </button>
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={() => {
+                    if (!createTitle.trim()) {
+                      setCreateError(true);
+                      return;
+                    }
+                    void handleCreateEntry(createTitle, createSubtitle);
+                  }}
+                >
+                  作成して編集
+                </button>
+              </div>
+            </Modal>
+          );
+        })()}
+      {exportTarget && (
+        <ExportDialog
+          onClose={() => setExportTarget(null)}
+          onSelect={(format) => {
+            const target = exportTarget;
+            setExportTarget(null);
+            if (format === 'json') {
+              downloadTextFile(
+                buildSafeFileName(target, 'json'),
+                exportEntryJson(target),
+              );
+            } else {
+              downloadTextFile(
+                buildSafeFileName(target, 'txt'),
+                entryToExportText(target),
+                'text/plain',
+              );
+            }
+          }}
+        />
+      )}
       {moveTarget && (
-        <Modal title="フォルダへ移動" onClose={() => setMoveTarget(null)}>
+        <Modal title="移動先を選択" onClose={() => setMoveTarget(null)}>
           <div className="move-list">
-            <button type="button" onClick={() => void handleMoveEntries(moveTarget, '')}>
-              ルート（フォルダなし）
+            <button
+              type="button"
+              className="move-row"
+              onClick={() => void handleMoveEntries(moveTarget.ids, '')}
+            >
+              <span>未分類（トップ）</span>
+              {moveTarget.fromFolderId === '' && (
+                <span className="move-current">現在地</span>
+              )}
             </button>
             {categoryFolders.map((f) => (
               <button
                 key={f.id}
                 type="button"
-                onClick={() => void handleMoveEntries(moveTarget, f.id)}
+                className="move-row"
+                onClick={() => void handleMoveEntries(moveTarget.ids, f.id)}
               >
-                {f.name}
+                <IconFolder size={19} className="folder-icon" />
+                <span>{f.name}</span>
+                <span className="hint">
+                  {entries.filter((e) => e.folderId === f.id).length}件
+                </span>
+                {moveTarget.fromFolderId === f.id && (
+                  <span className="move-current">現在地</span>
+                )}
               </button>
             ))}
             {categoryFolders.length === 0 && (
-              <p className="hint">このカテゴリにはフォルダがありません。</p>
+              <p className="hint">
+                フォルダがまだありません。「+」→「フォルダを作成」から作成できます。
+              </p>
             )}
+          </div>
+          <div className="modal-actions">
+            <button type="button" onClick={() => setMoveTarget(null)}>
+              キャンセル
+            </button>
+          </div>
+        </Modal>
+      )}
+      {settingsOpen && (
+        <Modal title="設定" onClose={() => setSettingsOpen(false)}>
+          <div className="settings-list">
+            <div className="settings-row">
+              <span className="settings-row-text">
+                <span className="settings-row-title">ダークモード</span>
+                <span className="settings-row-desc">
+                  目に優しい暗い配色に切り替えます
+                </span>
+              </span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={theme === 'dark' || (theme === 'auto' && typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches)}
+                aria-label="ダークモード"
+                className={
+                  theme === 'dark' || (theme === 'auto' && typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches)
+                    ? 'toggle-switch on'
+                    : 'toggle-switch'
+                }
+                onClick={() =>
+                  setTheme(theme === 'dark' || (theme === 'auto' && typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'light' : 'dark')
+                }
+              >
+                <span className="toggle-thumb" />
+              </button>
+            </div>
+            <button
+              type="button"
+              className="settings-row"
+              onClick={() => setLimitsDialog({ kind: 'default' })}
+            >
+              <span className="settings-row-text">
+                <span className="settings-row-title">
+                  デフォルトの文字数制限を変更
+                </span>
+                <span className="settings-row-desc">
+                  各項目・合計の上限をカスタマイズ
+                </span>
+              </span>
+              <span className="settings-chevron">＞</span>
+            </button>
+            <button
+              type="button"
+              className="settings-row"
+              onClick={handleBackupDownload}
+            >
+              <span className="settings-row-text">
+                <span className="settings-row-title">アプリのバックアップ</span>
+                <span className="settings-row-desc">
+                  全データとデフォルト文字数制限を保存
+                </span>
+              </span>
+              <span className="settings-chevron">＞</span>
+            </button>
+            <button
+              type="button"
+              className="settings-row"
+              onClick={() => backupInputRef.current?.click()}
+            >
+              <span className="settings-row-text">
+                <span className="settings-row-title">アプリの復元</span>
+                <span className="settings-row-desc">
+                  バックアップファイルから復元
+                </span>
+              </span>
+              <span className="settings-chevron">＞</span>
+            </button>
+            <div className="settings-row">
+              <span className="settings-row-text">
+                {user ? (
+                  <>
+                    <span className="settings-row-title">
+                      ログイン中のアカウント
+                    </span>
+                    <span className="settings-row-desc">
+                      {user.displayName ?? user.email ?? 'Googleアカウント'}
+                      （自動バックアップ有効）
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span className="settings-row-title">アカウント（未連携）</span>
+                    <span className="settings-row-desc">
+                      現在は端末にのみ保存されています。Googleにログインすると自動バックアップが有効になります。
+                    </span>
+                  </>
+                )}
+              </span>
+            </div>
+            {firebaseConfigured &&
+              (user ? (
+                <button type="button" onClick={() => void handleLogout()}>
+                  ログアウト
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={() => void handleLogin()}
+                >
+                  Googleにログインして自動バックアップ
+                </button>
+              ))}
+            {!firebaseConfigured && (
+              <p className="hint">
+                Firebase設定が未完了のため、現在ログインできません。ゲストモードで利用できます。
+              </p>
+            )}
+          </div>
+          <div className="modal-actions">
+            <button type="button" onClick={() => setSettingsOpen(false)}>
+              閉じる
+            </button>
           </div>
         </Modal>
       )}
       {limitsDialog?.kind === 'default' && (
         <LimitsForm
-          title="文字数制限（デフォルト設定）"
+          title="デフォルトの文字数制限を変更"
           initial={defaultLimits}
           showApplyToPast
           onClose={() => setLimitsDialog(null)}
+          onCancel={() => {
+            setLimitsDialog(null);
+            setSettingsOpen(false);
+          }}
           onSave={(limits, applyToPast) => {
             setLimitsDialog(null);
             void applyLimits(limits, applyToPast ? {} : perEntryLimits);
@@ -1215,7 +1527,7 @@ export default function App() {
           if (!target) return null;
           return (
             <LimitsForm
-              title="文字数制限（このファイル）"
+              title="このファイルの文字数制限を変更"
               initial={perEntryLimits[target.id] ?? defaultLimits}
               category={target.category}
               onClose={() => setLimitsDialog(null)}
@@ -1235,91 +1547,6 @@ export default function App() {
             />
           );
         })()}
-      {settingsOpen && (
-        <Modal title="設定" onClose={() => setSettingsOpen(false)}>
-          <div className="settings-body">
-            <section>
-              <h3>アカウント</h3>
-              {!firebaseConfigured ? (
-                <p className="hint">
-                  Firebase設定が未完了のため、現在ログインできません。ゲストモードで利用できます。
-                </p>
-              ) : user ? (
-                <>
-                  <p>
-                    ログイン中：{user.displayName ?? user.email ?? 'Googleアカウント'}
-                    <br />
-                    <span className="hint">データは自動で同期されます。</span>
-                  </p>
-                  <button type="button" onClick={() => void handleLogout()}>
-                    ログアウト
-                  </button>
-                </>
-              ) : (
-                <>
-                  <p className="hint">
-                    ゲストモードです。データはこの端末のブラウザにのみ保存されます。
-                  </p>
-                  <button
-                    type="button"
-                    className="primary"
-                    onClick={() => void handleLogin()}
-                  >
-                    Googleにログインして自動バックアップ
-                  </button>
-                </>
-              )}
-            </section>
-            <section>
-              <h3>テーマ</h3>
-              <div className="mode-toggle">
-                {(
-                  [
-                    ['auto', '自動'],
-                    ['light', 'ライト'],
-                    ['dark', 'ダーク'],
-                  ] as [ThemeMode, string][]
-                ).map(([value, label]) => (
-                  <button
-                    key={value}
-                    type="button"
-                    className={theme === value ? 'active' : ''}
-                    onClick={() => setTheme(value)}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </section>
-            <section>
-              <h3>文字数制限</h3>
-              <button
-                type="button"
-                onClick={() => {
-                  setSettingsOpen(false);
-                  setLimitsDialog({ kind: 'default' });
-                }}
-              >
-                デフォルト設定を開く
-              </button>
-            </section>
-            <section>
-              <h3>バックアップ・復元・インポート</h3>
-              <div className="button-column">
-                <button type="button" onClick={handleBackupDownload}>
-                  アプリのバックアップ
-                </button>
-                <button type="button" onClick={() => backupInputRef.current?.click()}>
-                  アプリの復元
-                </button>
-                <button type="button" onClick={() => importInputRef.current?.click()}>
-                  エントリーをインポート（JSON / TXT）
-                </button>
-              </div>
-            </section>
-          </div>
-        </Modal>
-      )}
       {toast && <div className="toast">{toast}</div>}
     </>
   );
@@ -1434,44 +1661,101 @@ export default function App() {
           style={{ '--cat': CATEGORY_META[category].color } as React.CSSProperties}
         >
           <header className="list-header">
-            <h1>{openFolder ? openFolder.name : categoryLabel}</h1>
-            <div className="header-actions">
-              <button
-                type="button"
-                className={panel === 'sort' ? 'header-action active' : 'header-action'}
-                onClick={() => setPanel(panel === 'sort' ? null : 'sort')}
-              >
-                <IconSortDown size={22} />
-                並び替え
-              </button>
-              <button
-                type="button"
-                className={selectMode ? 'header-action active' : 'header-action'}
-                onClick={() => {
-                  setSelectMode(!selectMode);
-                  setChecked(new Set());
-                }}
-              >
-                <IconCheckSquare size={22} />
-                まとめて選択
-              </button>
-              <button
-                type="button"
-                className={panel === 'search' ? 'header-action active' : 'header-action'}
-                onClick={() => setPanel(panel === 'search' ? null : 'search')}
-              >
-                <IconSearch size={22} />
-                検索
-              </button>
-              <button
-                type="button"
-                className="header-action"
-                onClick={() => setSettingsOpen(true)}
-              >
-                <IconGear size={22} />
-                設定
-              </button>
-            </div>
+            {selectMode ? (
+              <>
+                <h1 className="select-title">
+                  <IconCheckSquare size={22} /> まとめて選択
+                </h1>
+                <button
+                  type="button"
+                  className="select-all-button"
+                  onClick={() =>
+                    setChecked(
+                      checked.size === visibleEntries.length &&
+                        visibleEntries.length > 0
+                        ? new Set()
+                        : new Set(visibleEntries.map((e) => e.id)),
+                    )
+                  }
+                >
+                  全選択
+                </button>
+              </>
+            ) : (
+              <>
+                {openFolder ? (
+                  <h1 className="folder-title">
+                    <button
+                      type="button"
+                      className="icon-button"
+                      aria-label="戻る"
+                      onClick={() => {
+                        if (fabOpen) setFabOpen(false);
+                        else setOpenFolderId('');
+                      }}
+                    >
+                      ←
+                    </button>
+                    {openFolder.name}
+                  </h1>
+                ) : (
+                  <h1>{categoryLabel}</h1>
+                )}
+                <div className="header-actions">
+                  <button
+                    type="button"
+                    className={panel === 'sort' ? 'header-action active' : 'header-action'}
+                    onClick={() => setPanel(panel === 'sort' ? null : 'sort')}
+                  >
+                    <span
+                      className={
+                        sort.field === 'name'
+                          ? 'sort-icon-name'
+                          : sort.field === 'date'
+                            ? 'sort-icon-date'
+                            : ''
+                      }
+                      style={
+                        sort.field !== 'manual' && sort.ascending
+                          ? { transform: 'rotate(180deg)', display: 'inline-flex' }
+                          : { display: 'inline-flex' }
+                      }
+                    >
+                      <IconSortDown size={22} />
+                    </span>
+                    並び替え
+                  </button>
+                  <button
+                    type="button"
+                    className="header-action"
+                    onClick={() => {
+                      setSelectMode(true);
+                      setChecked(new Set());
+                      setFabOpen(false);
+                    }}
+                  >
+                    <IconCheckSquare size={22} />
+                    まとめて選択
+                  </button>
+                  <button
+                    type="button"
+                    className={panel === 'search' ? 'header-action active' : 'header-action'}
+                    onClick={() => setPanel(panel === 'search' ? null : 'search')}
+                  >
+                    <IconSearch size={22} />
+                    検索
+                  </button>
+                  <button
+                    type="button"
+                    className="header-action"
+                    onClick={() => setSettingsOpen(true)}
+                  >
+                    <IconGear size={22} />
+                    設定
+                  </button>
+                </div>
+              </>
+            )}
           </header>
 
           {panel === 'sort' && (
@@ -1516,7 +1800,7 @@ export default function App() {
               <input
                 type="search"
                 value={searchQuery}
-                placeholder={`${categoryLabel}を検索`}
+                placeholder="タイトル・本文・キャラ名で検索"
                 autoFocus
                 onChange={(e) => setSearchQuery(e.target.value)}
               />
@@ -1525,69 +1809,11 @@ export default function App() {
                 className="icon-button"
                 aria-label="検索を閉じる"
                 onClick={() => {
-                  setPanel(null);
-                  setSearchQuery('');
+                  if (searchQuery) setSearchQuery('');
+                  else setPanel(null);
                 }}
               >
                 <IconClose size={19} />
-              </button>
-            </div>
-          )}
-
-          {openFolder && !searching && (
-            <button
-              type="button"
-              className="breadcrumb"
-              onClick={() => setOpenFolderId('')}
-            >
-              ← {categoryLabel}（ルートへ戻る）
-            </button>
-          )}
-
-          {selectMode && (
-            <div className="select-bar">
-              <span>{checked.size}件選択中</span>
-              <button
-                type="button"
-                disabled={checked.size === 0}
-                onClick={() => setMoveTarget([...checked])}
-              >
-                一括移動
-              </button>
-              <button
-                type="button"
-                className="danger"
-                disabled={checked.size === 0}
-                onClick={() =>
-                  setConfirm({
-                    title: 'まとめて削除',
-                    message: `選択した${checked.size}件を削除しますか？ この操作は取り消せません。`,
-                    confirmLabel: '削除する',
-                    onConfirm: () => {
-                      void deleteEntries([...checked])
-                        .then(() => {
-                          if (selectedId && checked.has(selectedId)) {
-                            setSelectedId(null);
-                          }
-                          setChecked(new Set());
-                          setSelectMode(false);
-                          showToast('削除しました');
-                        })
-                        .catch(() => showToast('削除に失敗しました'));
-                    },
-                  })
-                }
-              >
-                一括削除
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectMode(false);
-                  setChecked(new Set());
-                }}
-              >
-                キャンセル
               </button>
             </div>
           )}
@@ -1602,6 +1828,9 @@ export default function App() {
                   const menuId = `folder:${folder.id}`;
                   return (
                     <div className="folder-card" key={folder.id}>
+                      <span className="drag-handle" aria-hidden="true">
+                        <IconDragDots size={19} />
+                      </span>
                       <button
                         type="button"
                         className="folder-open"
@@ -1611,6 +1840,7 @@ export default function App() {
                         <span className="entry-title">{folder.name}</span>
                         <span className="entry-preview">{count}件</span>
                       </button>
+                      {!selectMode && (
                       <div className="card-menu-wrap">
                         <button
                           type="button"
@@ -1639,7 +1869,7 @@ export default function App() {
                                   handleRenameFolder(folder);
                                 }}
                               >
-                                <IconEdit size={18} /> 名前変更
+                                <IconEdit size={18} /> 名前を変更
                               </button>
                               <button
                                 type="button"
@@ -1649,7 +1879,7 @@ export default function App() {
                                   handleUnassignFolder(folder);
                                 }}
                               >
-                                <IconFolder size={18} /> 解除
+                                <IconFolder size={18} /> フォルダを解除
                               </button>
                               <button
                                 type="button"
@@ -1666,17 +1896,33 @@ export default function App() {
                           </>
                         )}
                       </div>
+                      )}
                     </div>
                   );
                 })}
               </div>
             )}
 
-            {visibleEntries.length === 0 ? (
+            {visibleEntries.length === 0 &&
+            (searching || openFolder || categoryFolders.length === 0) ? (
               searching ? (
-                <p className="empty-message">
-                  検索に一致するエントリーがありません。
-                </p>
+                <div className="empty-state">
+                  <span className="empty-badge">
+                    <IconSearch size={42} />
+                  </span>
+                  <p className="empty-title">該当する項目が見つかりません</p>
+                  <p className="empty-hint">別のキーワードをお試しください</p>
+                </div>
+              ) : openFolder ? (
+                <div className="empty-state">
+                  <span className="empty-badge">
+                    <IconFolder size={42} />
+                  </span>
+                  <p className="empty-title">このフォルダは空です</p>
+                  <p className="empty-hint">
+                    右下の「+」から項目を追加できます
+                  </p>
+                </div>
               ) : (
                 <div className="empty-state">
                   <span className="empty-badge">
@@ -1685,7 +1931,7 @@ export default function App() {
                   <p className="empty-title">
                     {
                       {
-                        PLOT: 'プロットはまだ登録されていません',
+                        PLOT: 'まだプロットがありません',
                         LOREBOOK: '設定集はまだ登録されていません',
                         PROFILE: 'トークプロフィールはまだ登録されていません',
                         INTRO: 'イントロはまだ登録されていません',
@@ -1693,7 +1939,9 @@ export default function App() {
                     }
                   </p>
                   <p className="empty-hint">
-                    右下の「＋」ボタンから追加できます。
+                    {category === 'PLOT'
+                      ? '右下の「＋」から新しいプロットを作成しましょう'
+                      : '右下の「+」ボタンから追加できます'}
                   </p>
                 </div>
               )
@@ -1702,9 +1950,13 @@ export default function App() {
                 {visibleEntries.map((entry) => (
                   <li
                     key={entry.id}
-                    className={
-                      entry.id === selectedId ? 'entry-card selected' : 'entry-card'
-                    }
+                    className={[
+                      'entry-card',
+                      entry.id === selectedId ? 'selected' : '',
+                      selectMode && checked.has(entry.id) ? 'checked' : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' ')}
                     draggable={!selectMode && !searching}
                     onDragStart={() => setDragId(entry.id)}
                     onDragEnd={() => setDragId(null)}
@@ -1727,15 +1979,6 @@ export default function App() {
                         <span className="drag-handle" aria-hidden="true">
                           <IconDragDots size={19} />
                         </span>
-                      )}
-                      {selectMode && (
-                        <input
-                          type="checkbox"
-                          className="entry-check"
-                          checked={checked.has(entry.id)}
-                          aria-label={`${entry.title}を選択`}
-                          onChange={() => toggleChecked(entry.id)}
-                        />
                       )}
                       <button
                         type="button"
@@ -1791,7 +2034,10 @@ export default function App() {
                                   role="menuitem"
                                   onClick={() => {
                                     setOpenMenuId(null);
-                                    setMoveTarget([entry.id]);
+                                    setMoveTarget({
+                                      ids: [entry.id],
+                                      fromFolderId: entry.folderId,
+                                    });
                                   }}
                                 >
                                   <IconFolder size={18} /> 移動
@@ -1799,61 +2045,37 @@ export default function App() {
                                 <button
                                   type="button"
                                   role="menuitem"
+                                  onClick={() => {
+                                    setOpenMenuId(null);
+                                    setExportTarget(entry);
+                                  }}
+                                >
+                                  <IconDownload size={18} /> エクスポート
+                                </button>
+                                <button
+                                  type="button"
+                                  role="menuitem"
                                   className="danger"
                                   onClick={() => {
                                     setOpenMenuId(null);
-                                    setConfirm({
-                                      title: 'エントリーを削除',
-                                      message: `「${entry.title}」を削除しますか？ この操作は取り消せません。`,
-                                      confirmLabel: '削除する',
-                                      onConfirm: () => {
-                                        void deleteEntries([entry.id])
-                                          .then(() => {
-                                            if (selectedId === entry.id)
-                                              setSelectedId(null);
-                                            showToast('削除しました');
-                                          })
-                                          .catch(() =>
-                                            showToast('削除に失敗しました'),
-                                          );
-                                      },
-                                    });
+                                    requestDeleteEntry(entry);
                                   }}
                                 >
                                   <IconTrash size={18} /> 削除
-                                </button>
-                                <div className="menu-divider" aria-hidden="true" />
-                                <button
-                                  type="button"
-                                  role="menuitem"
-                                  onClick={() => {
-                                    setOpenMenuId(null);
-                                    downloadTextFile(
-                                      buildSafeFileName(entry, 'json'),
-                                      exportEntryJson(entry),
-                                    );
-                                  }}
-                                >
-                                  <IconDownload size={18} /> JSONエクスポート
-                                </button>
-                                <button
-                                  type="button"
-                                  role="menuitem"
-                                  onClick={() => {
-                                    setOpenMenuId(null);
-                                    downloadTextFile(
-                                      buildSafeFileName(entry, 'txt'),
-                                      entryToExportText(entry),
-                                      'text/plain',
-                                    );
-                                  }}
-                                >
-                                  <IconDownload size={18} /> TXTエクスポート
                                 </button>
                               </div>
                             </>
                           )}
                         </div>
+                      )}
+                      {selectMode && (
+                        <input
+                          type="checkbox"
+                          className="entry-check"
+                          checked={checked.has(entry.id)}
+                          aria-label={`${entry.title}を選択`}
+                          onChange={() => toggleChecked(entry.id)}
+                        />
                       )}
                     </div>
                   </li>
@@ -1862,27 +2084,112 @@ export default function App() {
             )}
           </div>
 
-          <div className="list-footer">
-            <button type="button" className="footer-chip" onClick={handleCreateFolder}>
-              <IconFolder size={16} /> フォルダ
-            </button>
-            <button
-              type="button"
-              className="footer-chip"
-              onClick={() => importInputRef.current?.click()}
-            >
-              <IconUpload size={16} /> インポート
-            </button>
-          </div>
-          <button
-            type="button"
-            className="fab"
-            aria-label="新規作成"
-            title="新規作成"
-            onClick={() => void handleCreateEntry()}
-          >
-            <IconPlus size={27} />
-          </button>
+          {selectMode ? (
+            <div className="select-bottom-bar">
+              <button
+                type="button"
+                className="batch-move"
+                disabled={checked.size === 0}
+                onClick={() =>
+                  setMoveTarget({ ids: [...checked], fromFolderId: openFolderId })
+                }
+              >
+                まとめて移動
+              </button>
+              <button
+                type="button"
+                className="batch-delete"
+                disabled={checked.size === 0}
+                onClick={() =>
+                  setConfirm({
+                    title: 'まとめて削除',
+                    message: `選択した${checked.size}件を削除しますか？ この操作は取り消せません。`,
+                    confirmLabel: '削除',
+                    onConfirm: () => {
+                      [...checked].forEach((id) => suppressFlushIds.add(id));
+                      void deleteEntries([...checked])
+                        .then(() => {
+                          if (selectedId && checked.has(selectedId)) {
+                            setSelectedId(null);
+                          }
+                          setChecked(new Set());
+                          setSelectMode(false);
+                          showToast('削除しました');
+                        })
+                        .catch(() => showToast('削除に失敗しました'));
+                    },
+                  })
+                }
+              >
+                まとめて削除
+              </button>
+              <button
+                type="button"
+                className="batch-cancel"
+                onClick={() => {
+                  setSelectMode(false);
+                  setChecked(new Set());
+                }}
+              >
+                キャンセル
+              </button>
+            </div>
+          ) : (
+            <>
+              {fabOpen && (
+                <div
+                  className="fab-backdrop"
+                  onClick={() => setFabOpen(false)}
+                  aria-hidden="true"
+                />
+              )}
+              <div className="fab-stack">
+                {fabOpen && (
+                  <>
+                    <button
+                      type="button"
+                      className="fab-action"
+                      onClick={() => {
+                        setFabOpen(false);
+                        importInputRef.current?.click();
+                      }}
+                    >
+                      <IconDownload size={18} /> インポート
+                    </button>
+                    <button
+                      type="button"
+                      className="fab-action"
+                      onClick={() => {
+                        setFabOpen(false);
+                        handleCreateFolder();
+                      }}
+                    >
+                      <IconFolder size={18} /> フォルダを作成
+                    </button>
+                    <button
+                      type="button"
+                      className="fab-action fab-action-primary"
+                      onClick={() => {
+                        setFabOpen(false);
+                        openCreateDialog();
+                      }}
+                    >
+                      <IconPlus size={18} /> 新規作成
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  className="fab"
+                  aria-label={fabOpen ? '閉じる' : '新規作成メニュー'}
+                  aria-expanded={fabOpen}
+                  onClick={() => setFabOpen(!fabOpen)}
+                >
+                  <IconPlus size={27} className={fabOpen ? 'fab-icon-open' : ''} />
+                </button>
+              </div>
+            </>
+          )}
         </section>
 
         <section className="editor-pane" aria-label="編集">
@@ -1896,6 +2203,8 @@ export default function App() {
               onOpenEntryLimits={() =>
                 setLimitsDialog({ kind: 'entry', entryId: selectedEntry.id })
               }
+              onRequestDelete={requestDeleteEntry}
+              onToast={showToast}
             />
           ) : (
             <div className="editor-placeholder">

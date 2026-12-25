@@ -253,3 +253,16 @@ export const IconUpload = ({ size = 18, className }: IconProps) =>
     className,
     <path d="M12 15V4m0 0 5 5m-5-5L7 9M5 20h14" />,
   );
+
+
+export const IconExport = ({ size = 21, className }: IconProps) =>
+  base(size, className, <>
+    <path d="M12 15V4m0 0L8.5 7.5M12 4l3.5 3.5" />
+    <path d="M5 13v6a1.5 1.5 0 0 0 1.5 1.5h11A1.5 1.5 0 0 0 19 19v-6" />
+  </>);
+
+export const IconSend = ({ size = 20, className }: IconProps) =>
+  base(size, className, <path d="M12 19V6m0 0l-5 5m5-5l5 5" />);
+
+export const IconCheck = ({ size = 20, className }: IconProps) =>
+  base(size, className, <path d="M5 12.5l4.5 4.5L19 7.5" />);
