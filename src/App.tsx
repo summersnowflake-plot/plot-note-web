@@ -18,6 +18,39 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import Editor from './Editor';
+import {
+  IconBook,
+  IconCalendar,
+  IconCheckSquare,
+  IconClose,
+  IconCopy,
+  IconDoc,
+  IconDotsVertical,
+  IconDownload,
+  IconDragDots,
+  IconEdit,
+  IconFeather,
+  IconFolder,
+  IconGear,
+  IconLogin,
+  IconPerson,
+  IconPlus,
+  IconSearch,
+  IconSortDown,
+  IconTrash,
+  IconUpload,
+} from './icons';
+
+// Android版カテゴリ色（Color.kt の Tab*Color）と下部ナビ表示
+const CATEGORY_META: Record<
+  Category,
+  { color: string; navLabel: string; icon: (size?: number) => React.ReactNode }
+> = {
+  PLOT: { color: '#5B56C6', navLabel: 'プロット', icon: (n = 24) => <IconDoc size={n} /> },
+  LOREBOOK: { color: '#0F766E', navLabel: '設定集', icon: (n = 24) => <IconBook size={n} /> },
+  PROFILE: { color: '#C95C3F', navLabel: 'プロフ', icon: (n = 24) => <IconPerson size={n} /> },
+  INTRO: { color: '#8B5CF6', navLabel: 'イントロ', icon: (n = 24) => <IconFeather size={n} /> },
+};
 import { LimitsForm, Modal, downloadTextFile, readFileText } from './components';
 import {
   AppBackupData,
@@ -200,6 +233,7 @@ export default function App() {
   const [moveTarget, setMoveTarget] = useState<string[] | null>(null);
   const [toast, setToast] = useState('');
   const [dragId, setDragId] = useState<string | null>(null);
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
 
   const [guest, setGuest] = useState<GuestData>(EMPTY_GUEST_DATA);
   const [guestLoaded, setGuestLoaded] = useState(false);
@@ -1295,15 +1329,32 @@ export default function App() {
       <div className="start-screen">
         {fileInputs}
         <main className="start-card">
+          <div className="start-banner" aria-hidden="true">
+            <span className="start-app-icon">
+              <IconBook size={56} />
+            </span>
+          </div>
           <h1>Plot note</h1>
           <p className="start-subtitle">
             プロット・設定集・トークプロフィール・イントロを管理
           </p>
+          <div className="start-chips" aria-hidden="true">
+            {CATEGORIES.map((c) => (
+              <span className="start-chip" key={c.key}>
+                <span
+                  className="cat-dot"
+                  style={{ background: CATEGORY_META[c.key].color }}
+                />
+                {CATEGORY_META[c.key].navLabel}
+              </span>
+            ))}
+          </div>
           <button
             type="button"
             className="primary big"
             onClick={() => setScreen('main')}
           >
+            <IconEdit size={20} />
             編集を開始する
           </button>
           <p className="start-note">
@@ -1316,7 +1367,12 @@ export default function App() {
                 （自動バックアップ有効）
               </p>
             ) : (
-              <button type="button" className="big" onClick={() => void handleLogin()}>
+              <button
+                type="button"
+                className="big outlined"
+                onClick={() => void handleLogin()}
+              >
+                <IconLogin size={20} />
                 Googleにログインして自動バックアップ
               </button>
             )
@@ -1328,11 +1384,18 @@ export default function App() {
           {!authChecked && firebaseConfigured && (
             <p className="hint">ログイン状態を確認しています…</p>
           )}
+          <div className="start-divider" aria-hidden="true" />
           <div className="start-footer">
-            <button type="button" onClick={handleBackupDownload}>
+            <button type="button" className="outlined" onClick={handleBackupDownload}>
+              <IconDownload size={17} />
               アプリのバックアップ
             </button>
-            <button type="button" onClick={() => backupInputRef.current?.click()}>
+            <button
+              type="button"
+              className="outlined"
+              onClick={() => backupInputRef.current?.click()}
+            >
+              <IconUpload size={17} />
               アプリの復元
             </button>
           </div>
@@ -1354,15 +1417,22 @@ export default function App() {
             key={c.key}
             type="button"
             className={category === c.key ? 'tab active' : 'tab'}
+            style={{ '--cat': CATEGORY_META[c.key].color } as React.CSSProperties}
+            aria-current={category === c.key ? 'page' : undefined}
             onClick={() => switchCategory(c.key)}
           >
-            {c.label}
+            <span className="tab-icon">{CATEGORY_META[c.key].icon()}</span>
+            <span className="tab-label">{CATEGORY_META[c.key].navLabel}</span>
           </button>
         ))}
       </nav>
 
       <div className={selectedEntry ? 'main-layout has-editor' : 'main-layout'}>
-        <section className="list-pane" aria-label={`${categoryLabel}一覧`}>
+        <section
+          className="list-pane"
+          aria-label={`${categoryLabel}一覧`}
+          style={{ '--cat': CATEGORY_META[category].color } as React.CSSProperties}
+        >
           <header className="list-header">
             <h1>{openFolder ? openFolder.name : categoryLabel}</h1>
             <div className="header-actions">
@@ -1371,7 +1441,7 @@ export default function App() {
                 className={panel === 'sort' ? 'header-action active' : 'header-action'}
                 onClick={() => setPanel(panel === 'sort' ? null : 'sort')}
               >
-                <span aria-hidden="true">⇅</span>
+                <IconSortDown size={22} />
                 並び替え
               </button>
               <button
@@ -1382,7 +1452,7 @@ export default function App() {
                   setChecked(new Set());
                 }}
               >
-                <span aria-hidden="true">☑</span>
+                <IconCheckSquare size={22} />
                 まとめて選択
               </button>
               <button
@@ -1390,7 +1460,7 @@ export default function App() {
                 className={panel === 'search' ? 'header-action active' : 'header-action'}
                 onClick={() => setPanel(panel === 'search' ? null : 'search')}
               >
-                <span aria-hidden="true">⌕</span>
+                <IconSearch size={22} />
                 検索
               </button>
               <button
@@ -1398,27 +1468,51 @@ export default function App() {
                 className="header-action"
                 onClick={() => setSettingsOpen(true)}
               >
-                <span aria-hidden="true">⚙</span>
+                <IconGear size={22} />
                 設定
               </button>
             </div>
           </header>
 
           {panel === 'sort' && (
-            <div className="expand-panel">
-              <button type="button" onClick={() => handleSortSelect('name')}>
-                {sortLabel('name')}
-              </button>
-              <button type="button" onClick={() => handleSortSelect('date')}>
-                {sortLabel('date')}
-              </button>
-              <p className="hint">
-                同じ項目をもう一度押すと昇順／降順が切り替わります。カードをドラッグすると手動並び替えになります。
-              </p>
+            <div className="expand-panel sort-panel">
+              <div className="panel-head">
+                <span>並び替え</span>
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label="並び替えを閉じる"
+                  onClick={() => setPanel(null)}
+                >
+                  <IconClose size={20} />
+                </button>
+              </div>
+              <div className="sort-options">
+                {(
+                  [
+                    ['name', 'Az'],
+                    ['date', ''],
+                  ] as ['name' | 'date', string][]
+                ).map(([field, glyph]) => (
+                  <button
+                    key={field}
+                    type="button"
+                    className={sort.field === field ? 'sort-option active' : 'sort-option'}
+                    onClick={() => handleSortSelect(field)}
+                  >
+                    <span className="sort-circle">
+                      {field === 'name' ? glyph : <IconCalendar size={27} />}
+                    </span>
+                    <span className="sort-underline" aria-hidden="true" />
+                    <span className="sort-label">{sortLabel(field)}</span>
+                  </button>
+                ))}
+              </div>
             </div>
           )}
           {panel === 'search' && (
-            <div className="expand-panel">
+            <div className="expand-panel search-panel">
+              <IconSearch size={20} className="search-icon" />
               <input
                 type="search"
                 value={searchQuery}
@@ -1426,6 +1520,17 @@ export default function App() {
                 autoFocus
                 onChange={(e) => setSearchQuery(e.target.value)}
               />
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="検索を閉じる"
+                onClick={() => {
+                  setPanel(null);
+                  setSearchQuery('');
+                }}
+              >
+                <IconClose size={19} />
+              </button>
             </div>
           )}
 
@@ -1494,6 +1599,7 @@ export default function App() {
                   const count = entries.filter(
                     (e) => e.folderId === folder.id,
                   ).length;
+                  const menuId = `folder:${folder.id}`;
                   return (
                     <div className="folder-card" key={folder.id}>
                       <button
@@ -1501,24 +1607,65 @@ export default function App() {
                         className="folder-open"
                         onClick={() => setOpenFolderId(folder.id)}
                       >
-                        <span aria-hidden="true">📁</span> {folder.name}
-                        <span className="hint">（{count}件）</span>
+                        <IconFolder size={21} className="folder-icon" />
+                        <span className="entry-title">{folder.name}</span>
+                        <span className="entry-preview">{count}件</span>
                       </button>
-                      <span className="card-actions">
-                        <button type="button" onClick={() => handleRenameFolder(folder)}>
-                          名前変更
-                        </button>
-                        <button type="button" onClick={() => handleUnassignFolder(folder)}>
-                          解除
-                        </button>
+                      <div className="card-menu-wrap">
                         <button
                           type="button"
-                          className="danger"
-                          onClick={() => handleDeleteFolder(folder)}
+                          className="dots-button"
+                          aria-label={`${folder.name}のメニュー`}
+                          aria-haspopup="menu"
+                          aria-expanded={openMenuId === menuId}
+                          onClick={() =>
+                            setOpenMenuId(openMenuId === menuId ? null : menuId)
+                          }
                         >
-                          削除
+                          <IconDotsVertical size={20} />
                         </button>
-                      </span>
+                        {openMenuId === menuId && (
+                          <>
+                            <div
+                              className="menu-backdrop"
+                              onClick={() => setOpenMenuId(null)}
+                            />
+                            <div className="card-menu" role="menu">
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setOpenMenuId(null);
+                                  handleRenameFolder(folder);
+                                }}
+                              >
+                                <IconEdit size={18} /> 名前変更
+                              </button>
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setOpenMenuId(null);
+                                  handleUnassignFolder(folder);
+                                }}
+                              >
+                                <IconFolder size={18} /> 解除
+                              </button>
+                              <button
+                                type="button"
+                                role="menuitem"
+                                className="danger"
+                                onClick={() => {
+                                  setOpenMenuId(null);
+                                  handleDeleteFolder(folder);
+                                }}
+                              >
+                                <IconTrash size={18} /> 削除
+                              </button>
+                            </div>
+                          </>
+                        )}
+                      </div>
                     </div>
                   );
                 })}
@@ -1526,11 +1673,30 @@ export default function App() {
             )}
 
             {visibleEntries.length === 0 ? (
-              <p className="empty-message">
-                {searching
-                  ? '検索に一致するエントリーがありません。'
-                  : 'まだエントリーがありません。「新規作成」から追加できます。'}
-              </p>
+              searching ? (
+                <p className="empty-message">
+                  検索に一致するエントリーがありません。
+                </p>
+              ) : (
+                <div className="empty-state">
+                  <span className="empty-badge">
+                    {CATEGORY_META[category].icon(42)}
+                  </span>
+                  <p className="empty-title">
+                    {
+                      {
+                        PLOT: 'プロットはまだ登録されていません',
+                        LOREBOOK: '設定集はまだ登録されていません',
+                        PROFILE: 'トークプロフィールはまだ登録されていません',
+                        INTRO: 'イントロはまだ登録されていません',
+                      }[category]
+                    }
+                  </p>
+                  <p className="empty-hint">
+                    右下の「＋」ボタンから追加できます。
+                  </p>
+                </div>
+              )
             ) : (
               <ul className="entry-list">
                 {visibleEntries.map((entry) => (
@@ -1557,9 +1723,15 @@ export default function App() {
                     }}
                   >
                     <div className="entry-main">
+                      {!selectMode && (
+                        <span className="drag-handle" aria-hidden="true">
+                          <IconDragDots size={19} />
+                        </span>
+                      )}
                       {selectMode && (
                         <input
                           type="checkbox"
+                          className="entry-check"
                           checked={checked.has(entry.id)}
                           aria-label={`${entry.title}を選択`}
                           onChange={() => toggleChecked(entry.id)}
@@ -1574,92 +1746,143 @@ export default function App() {
                         }}
                       >
                         <span className="entry-title">{entry.title}</span>
-                        <span className="entry-preview">{cardPreviewLine(entry)}</span>
-                        <span className="entry-date">
-                          {entry.updatedAtMs
-                            ? new Date(entry.updatedAtMs).toLocaleString('ja-JP')
-                            : ''}
+                        <span className="entry-preview">
+                          {cardPreviewLine(entry)}
                           {searching && entry.folderId
                             ? ` / ${folders.find((f) => f.id === entry.folderId)?.name ?? ''}`
                             : ''}
                         </span>
                       </button>
+                      {!selectMode && (
+                        <div className="card-menu-wrap">
+                          <button
+                            type="button"
+                            className="dots-button"
+                            aria-label={`${entry.title}のメニュー`}
+                            aria-haspopup="menu"
+                            aria-expanded={openMenuId === entry.id}
+                            onClick={() =>
+                              setOpenMenuId(
+                                openMenuId === entry.id ? null : entry.id,
+                              )
+                            }
+                          >
+                            <IconDotsVertical size={20} />
+                          </button>
+                          {openMenuId === entry.id && (
+                            <>
+                              <div
+                                className="menu-backdrop"
+                                onClick={() => setOpenMenuId(null)}
+                              />
+                              <div className="card-menu" role="menu">
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setOpenMenuId(null);
+                                    void handleDuplicate(entry);
+                                  }}
+                                >
+                                  <IconCopy size={18} /> 複製
+                                </button>
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setOpenMenuId(null);
+                                    setMoveTarget([entry.id]);
+                                  }}
+                                >
+                                  <IconFolder size={18} /> 移動
+                                </button>
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  className="danger"
+                                  onClick={() => {
+                                    setOpenMenuId(null);
+                                    setConfirm({
+                                      title: 'エントリーを削除',
+                                      message: `「${entry.title}」を削除しますか？ この操作は取り消せません。`,
+                                      confirmLabel: '削除する',
+                                      onConfirm: () => {
+                                        void deleteEntries([entry.id])
+                                          .then(() => {
+                                            if (selectedId === entry.id)
+                                              setSelectedId(null);
+                                            showToast('削除しました');
+                                          })
+                                          .catch(() =>
+                                            showToast('削除に失敗しました'),
+                                          );
+                                      },
+                                    });
+                                  }}
+                                >
+                                  <IconTrash size={18} /> 削除
+                                </button>
+                                <div className="menu-divider" aria-hidden="true" />
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setOpenMenuId(null);
+                                    downloadTextFile(
+                                      buildSafeFileName(entry, 'json'),
+                                      exportEntryJson(entry),
+                                    );
+                                  }}
+                                >
+                                  <IconDownload size={18} /> JSONエクスポート
+                                </button>
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setOpenMenuId(null);
+                                    downloadTextFile(
+                                      buildSafeFileName(entry, 'txt'),
+                                      entryToExportText(entry),
+                                      'text/plain',
+                                    );
+                                  }}
+                                >
+                                  <IconDownload size={18} /> TXTエクスポート
+                                </button>
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      )}
                     </div>
-                    {!selectMode && (
-                      <div className="card-actions">
-                        <button type="button" onClick={() => void handleDuplicate(entry)}>
-                          複製
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            downloadTextFile(
-                              buildSafeFileName(entry, 'json'),
-                              exportEntryJson(entry),
-                            )
-                          }
-                        >
-                          JSON
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            downloadTextFile(
-                              buildSafeFileName(entry, 'txt'),
-                              entryToExportText(entry),
-                              'text/plain',
-                            )
-                          }
-                        >
-                          TXT
-                        </button>
-                        <button type="button" onClick={() => setMoveTarget([entry.id])}>
-                          移動
-                        </button>
-                        <button
-                          type="button"
-                          className="danger"
-                          onClick={() =>
-                            setConfirm({
-                              title: 'エントリーを削除',
-                              message: `「${entry.title}」を削除しますか？ この操作は取り消せません。`,
-                              confirmLabel: '削除する',
-                              onConfirm: () => {
-                                void deleteEntries([entry.id])
-                                  .then(() => {
-                                    if (selectedId === entry.id) setSelectedId(null);
-                                    showToast('削除しました');
-                                  })
-                                  .catch(() => showToast('削除に失敗しました'));
-                              },
-                            })
-                          }
-                        >
-                          削除
-                        </button>
-                      </div>
-                    )}
                   </li>
                 ))}
               </ul>
             )}
           </div>
 
-          <footer className="list-footer">
+          <div className="list-footer">
+            <button type="button" className="footer-chip" onClick={handleCreateFolder}>
+              <IconFolder size={16} /> フォルダ
+            </button>
             <button
               type="button"
-              className="primary"
-              onClick={() => void handleCreateEntry()}
+              className="footer-chip"
+              onClick={() => importInputRef.current?.click()}
             >
-              ＋ 新規作成
+              <IconUpload size={16} /> インポート
             </button>
-            <button type="button" onClick={handleCreateFolder}>
-              ＋ フォルダ
-            </button>
-            <button type="button" onClick={() => importInputRef.current?.click()}>
-              インポート
-            </button>
-          </footer>
+          </div>
+          <button
+            type="button"
+            className="fab"
+            aria-label="新規作成"
+            title="新規作成"
+            onClick={() => void handleCreateEntry()}
+          >
+            <IconPlus size={27} />
+          </button>
         </section>
 
         <section className="editor-pane" aria-label="編集">

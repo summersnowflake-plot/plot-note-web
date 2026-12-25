@@ -27,6 +27,23 @@ import {
   blankTalkProfile,
   parsedKeywords,
 } from './types';
+import {
+  IconBack,
+  IconCheckCircle,
+  IconChevronUp,
+  IconCopy,
+  IconDotsVertical,
+  IconSave,
+  IconTrash,
+  IconUndo,
+} from './icons';
+
+const CATEGORY_META: Record<string, { color: string; title: string }> = {
+  PLOT: { color: '#5B56C6', title: 'プロット' },
+  LOREBOOK: { color: '#0F766E', title: '設定集' },
+  PROFILE: { color: '#C95C3F', title: 'トークプロフィール' },
+  INTRO: { color: '#8B5CF6', title: 'イントロ' },
+};
 
 interface EditorProps {
   entry: PlotEntry;
@@ -135,34 +152,61 @@ interface FieldProps {
   rows?: number;
   placeholder?: string;
   limit?: number;
+  required?: boolean;
+  tip?: string;
+  counterText?: string;
 }
 
-function Field({ label, value, onChange, rows, placeholder, limit }: FieldProps) {
+function Field({
+  label,
+  value,
+  onChange,
+  rows,
+  placeholder,
+  limit,
+  required,
+  tip,
+  counterText,
+}: FieldProps) {
   const over = limit !== undefined && value.length > limit;
+  const counter =
+    counterText ??
+    (limit !== undefined ? `${value.length}/${limit}` : undefined);
   return (
     <label className="field">
       <span className="field-label">
-        {label}
-        <span className={over ? 'char-count over' : 'char-count'}>
-          {value.length}
-          {limit !== undefined ? ` / ${limit}` : ''}文字
+        <span>
+          {required && <span className="required-mark">* </span>}
+          {label}
         </span>
+        {tip && (
+          <span className="field-tip" title={tip}>
+            ? Tip
+          </span>
+        )}
       </span>
-      {rows && rows > 1 ? (
-        <textarea
-          value={value}
-          rows={rows}
-          placeholder={placeholder}
-          onChange={(e) => onChange(e.target.value)}
-        />
-      ) : (
-        <input
-          type="text"
-          value={value}
-          placeholder={placeholder}
-          onChange={(e) => onChange(e.target.value)}
-        />
-      )}
+      <span className="field-box">
+        {rows && rows > 1 ? (
+          <textarea
+            value={value}
+            rows={rows}
+            placeholder={placeholder}
+            onChange={(e) => onChange(e.target.value)}
+          />
+        ) : (
+          <input
+            type="text"
+            value={value}
+            placeholder={placeholder}
+            onChange={(e) => onChange(e.target.value)}
+          />
+        )}
+        {counter && (
+          <span className={over ? 'char-count over' : 'char-count'}>
+            {counter}
+          </span>
+        )}
+      </span>
     </label>
   );
 }
@@ -315,17 +359,72 @@ function MessageList({
 function Section({
   title,
   children,
-  defaultOpen = false,
+  note,
 }: {
   title: string;
   children: React.ReactNode;
   defaultOpen?: boolean;
+  note?: string;
 }) {
   return (
-    <details className="section" open={defaultOpen}>
-      <summary>{title}</summary>
+    <section className="section">
+      {title && <h2 className="section-title">{title}</h2>}
+      {note && <p className="section-note">{note}</p>}
       <div className="section-body">{children}</div>
-    </details>
+    </section>
+  );
+}
+
+/** Android版の項目カード: ヘッダー（^ 題名）＋ゴミ箱、折りたたみ可能 */
+function SubCard({
+  title,
+  onDelete,
+  children,
+}: {
+  title: string;
+  onDelete: () => void;
+  children: React.ReactNode;
+}) {
+  const [open, setOpen] = useState(true);
+  return (
+    <div className="sub-card">
+      <div className="sub-card-head">
+        <button
+          type="button"
+          className="sub-card-toggle"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+        >
+          <IconChevronUp size={19} className={open ? '' : 'chev-closed'} />
+          <strong>{title}</strong>
+        </button>
+        <button
+          type="button"
+          className="icon-button trash-button"
+          aria-label={`${title}を削除`}
+          onClick={onDelete}
+        >
+          <IconTrash size={19} />
+        </button>
+      </div>
+      {open && <div className="sub-card-body">{children}</div>}
+    </div>
+  );
+}
+
+function AddBand({
+  label,
+  disabled,
+  onClick,
+}: {
+  label: string;
+  disabled?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button type="button" className="add-band" disabled={disabled} onClick={onClick}>
+      ＋ {label}
+    </button>
   );
 }
 
@@ -342,6 +441,14 @@ export default function Editor({
   }));
   const [saveStatus, setSaveStatus] = useState('保存済み');
   const [introMode, setIntroMode] = useState<'chat' | 'text'>('chat');
+  const [menuOpen, setMenuOpen] = useState(false);
+  const initialRef = useRef<PlotEntry | null>(null);
+  if (initialRef.current === null) {
+    initialRef.current = {
+      ...entry,
+      introMessages: effectiveIntroMessages(entry),
+    };
+  }
   const [script, setScript] = useState('');
   const draftRef = useRef(draft);
   draftRef.current = draft;
@@ -421,16 +528,105 @@ export default function Editor({
     name: c.name,
   }));
 
+  const meta = CATEGORY_META[draft.category];
+  const plainText =
+    draft.category === 'PROFILE'
+      ? draft.content
+      : introMode === 'text'
+        ? script
+        : draft.introMessages.map((m) => m.text).join('\n');
+  const plainLines =
+    draft.category === 'INTRO' && introMode === 'chat'
+      ? draft.introMessages.length
+      : plainText === ''
+        ? 0
+        : plainText.split('\n').length;
+
   return (
-    <div className="editor">
+    <div
+      className="editor"
+      style={{ '--cat': meta.color } as React.CSSProperties}
+    >
       <div className="editor-head">
-        <button type="button" className="back-button" onClick={onBack}>
-          ← 一覧
+        <button
+          type="button"
+          className="icon-button back-button"
+          aria-label="一覧へ戻る"
+          onClick={onBack}
+        >
+          <IconBack size={23} />
         </button>
-        <span className="save-status">{saveStatus}</span>
-        <button type="button" onClick={onOpenEntryLimits}>
-          文字数制限
+        <div className="editor-head-title">
+          <span className="editor-cat">
+            <span className="cat-dot" style={{ background: meta.color }} />
+            {meta.title}
+          </span>
+          <span
+            className={
+              saveStatus.startsWith('保存済') || saveStatus === '保存済み'
+                ? 'save-status saved'
+                : 'save-status'
+            }
+          >
+            <IconCheckCircle size={14} />
+            {saveStatus.replace(/^保存済み/, '保存済')}
+          </span>
+        </div>
+        <span className="spacer" />
+        <button
+          type="button"
+          className="icon-button head-icon accent-icon"
+          aria-label="今すぐ保存"
+          title="今すぐ保存"
+          onClick={() => void persist(draftRef.current)}
+        >
+          <IconSave size={21} />
         </button>
+        <button
+          type="button"
+          className="icon-button head-icon"
+          aria-label="本文をコピー"
+          title="本文をコピー"
+          onClick={() => {
+            const text =
+              draft.category === 'PROFILE' || draft.category === 'INTRO'
+                ? plainText
+                : draft.description || draft.content;
+            void navigator.clipboard?.writeText(text).catch(() => undefined);
+            setSaveStatus('コピーしました');
+          }}
+        >
+          <IconCopy size={20} />
+        </button>
+        <div className="card-menu-wrap">
+          <button
+            type="button"
+            className="icon-button head-icon"
+            aria-label="編集メニュー"
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            onClick={() => setMenuOpen(!menuOpen)}
+          >
+            <IconDotsVertical size={21} />
+          </button>
+          {menuOpen && (
+            <>
+              <div className="menu-backdrop" onClick={() => setMenuOpen(false)} />
+              <div className="card-menu" role="menu">
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onOpenEntryLimits();
+                  }}
+                >
+                  文字数制限（このファイル）
+                </button>
+              </div>
+            </>
+          )}
+        </div>
       </div>
       {warnings.length > 0 && (
         <div className="warning-box" role="alert">
@@ -443,7 +639,8 @@ export default function Editor({
 
       {draft.category === 'PLOT' && (
         <>
-          <Section title="基本" defaultOpen>
+          <Section title="" defaultOpen>
+            <div className="form-card">
             <Field
               label="題名"
               value={draft.title}
@@ -475,26 +672,14 @@ export default function Editor({
               rows={4}
               onChange={(v) => patch({ memo: v })}
             />
+            </div>
           </Section>
 
           <Section
             title={`キャラクター（${draft.characters.length}/${PLOT_MAX_CHARACTERS}）`}
           >
             {draft.characters.map((ch, idx) => (
-              <div className="sub-card" key={ch.id}>
-                <div className="sub-card-head">
-                  <strong>{ch.name.trim() || `キャラクター ${idx + 1}`}</strong>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      patch({
-                        characters: draft.characters.filter((_, i) => i !== idx),
-                      })
-                    }
-                  >
-                    削除
-                  </button>
-                </div>
+              <SubCard key={ch.id} title={ch.name.trim() || `キャラクター ${idx + 1}`} onDelete={() => patch({ characters: draft.characters.filter((_, i) => i !== idx) })}>
                 <Field
                   label="名前"
                   value={ch.name}
@@ -543,42 +728,20 @@ export default function Editor({
                     })
                   }
                 />
-              </div>
+              </SubCard>
             ))}
-            <button
-              type="button"
+            <AddBand
+              label={`キャラクター追加(${draft.characters.length}/${PLOT_MAX_CHARACTERS})`}
               disabled={draft.characters.length >= PLOT_MAX_CHARACTERS}
-              onClick={() =>
-                patch({ characters: [...draft.characters, blankCharacter()] })
-              }
-            >
-              ＋ キャラクターを追加
-            </button>
+              onClick={() => patch({ characters: [...draft.characters, blankCharacter()] })}
+            />
           </Section>
 
           <Section
             title={`トークプロフィール（${draft.talkProfiles.length}/${PLOT_MAX_TALK_PROFILES}）`}
           >
             {draft.talkProfiles.map((tp, idx) => (
-              <div className="sub-card" key={tp.id}>
-                <div className="sub-card-head">
-                  <strong>
-                    {tp.name.trim() ||
-                      (tp.usePlayerName
-                        ? 'ユーザー名を使用'
-                        : `トークプロフィール ${idx + 1}`)}
-                  </strong>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      patch({
-                        talkProfiles: draft.talkProfiles.filter((_, i) => i !== idx),
-                      })
-                    }
-                  >
-                    削除
-                  </button>
-                </div>
+              <SubCard key={tp.id} title={tp.name.trim() || (tp.usePlayerName ? 'ユーザー名を使用' : `トークプロフィール ${idx + 1}`)} onDelete={() => patch({ talkProfiles: draft.talkProfiles.filter((_, i) => i !== idx) })}>
                 <label className="check-row">
                   <input
                     type="checkbox"
@@ -631,39 +794,20 @@ export default function Editor({
                     })
                   }
                 />
-              </div>
+              </SubCard>
             ))}
-            <button
-              type="button"
+            <AddBand
+              label={`トークプロフィール追加(${draft.talkProfiles.length}/${PLOT_MAX_TALK_PROFILES})`}
               disabled={draft.talkProfiles.length >= PLOT_MAX_TALK_PROFILES}
-              onClick={() =>
-                patch({ talkProfiles: [...draft.talkProfiles, blankTalkProfile()] })
-              }
-            >
-              ＋ トークプロフィールを追加
-            </button>
+              onClick={() => patch({ talkProfiles: [...draft.talkProfiles, blankTalkProfile()] })}
+            />
           </Section>
 
           <Section
             title={`状況例（${draft.situationExamples.length}/${PLOT_MAX_SITUATION_EXAMPLES}）`}
           >
             {draft.situationExamples.map((ex, idx) => (
-              <div className="sub-card" key={ex.id}>
-                <div className="sub-card-head">
-                  <strong>状況例 {idx + 1}</strong>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      patch({
-                        situationExamples: draft.situationExamples.filter(
-                          (_, i) => i !== idx,
-                        ),
-                      })
-                    }
-                  >
-                    削除
-                  </button>
-                </div>
+              <SubCard key={ex.id} title={`状況例 ${idx + 1}`} onDelete={() => patch({ situationExamples: draft.situationExamples.filter((_, i) => i !== idx) })}>
                 <MessageList
                   messages={ex.messages}
                   speakers={plotSpeakers}
@@ -676,40 +820,23 @@ export default function Editor({
                     })
                   }
                 />
-              </div>
+              </SubCard>
             ))}
-            <button
-              type="button"
+            <AddBand
+              label={`状況例追加(${draft.situationExamples.length}/${PLOT_MAX_SITUATION_EXAMPLES})`}
               disabled={draft.situationExamples.length >= PLOT_MAX_SITUATION_EXAMPLES}
-              onClick={() =>
-                patch({
+              onClick={() => patch({
                   situationExamples: [
                     ...draft.situationExamples,
                     blankSituationExample(),
                   ],
-                })
-              }
-            >
-              ＋ 状況例を追加
-            </button>
+                })}
+            />
           </Section>
 
           <Section title={`イントロ（${draft.plotIntros.length}/${PLOT_MAX_INTROS}）`}>
             {draft.plotIntros.map((intro, idx) => (
-              <div className="sub-card" key={intro.id}>
-                <div className="sub-card-head">
-                  <strong>{intro.title.trim() || `イントロ ${idx + 1}`}</strong>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      patch({
-                        plotIntros: draft.plotIntros.filter((_, i) => i !== idx),
-                      })
-                    }
-                  >
-                    削除
-                  </button>
-                </div>
+              <SubCard key={intro.id} title={intro.title.trim() || `イントロ ${idx + 1}`} onDelete={() => patch({ plotIntros: draft.plotIntros.filter((_, i) => i !== idx) })}>
                 <Field
                   label="題名"
                   value={intro.title}
@@ -747,17 +874,13 @@ export default function Editor({
                     })
                   }
                 />
-              </div>
+              </SubCard>
             ))}
-            <button
-              type="button"
+            <AddBand
+              label={`イントロ追加(${draft.plotIntros.length}/${PLOT_MAX_INTROS})`}
               disabled={draft.plotIntros.length >= PLOT_MAX_INTROS}
-              onClick={() =>
-                patch({ plotIntros: [...draft.plotIntros, blankPlotIntro()] })
-              }
-            >
-              ＋ イントロを追加
-            </button>
+              onClick={() => patch({ plotIntros: [...draft.plotIntros, blankPlotIntro()] })}
+            />
           </Section>
 
           <Section title="紹介文">
@@ -777,8 +900,14 @@ export default function Editor({
 
       {draft.category === 'LOREBOOK' && (
         <>
-          <Section title="基本" defaultOpen>
+          <Section
+            title="紹介文"
+            note="紹介文はAIに伝達されません。設定集の管理用として活用ください。"
+            defaultOpen
+          >
+            <div className="form-card">
             <Field
+              required
               label="設定集題名"
               value={draft.title}
               limit={limits.lorebookTitleMax}
@@ -786,35 +915,23 @@ export default function Editor({
               onChange={(v) => patch({ title: v })}
             />
             <Field
-              label="簡単な紹介（任意）"
+              label="簡単な紹介"
               value={draft.description}
-              rows={2}
+              rows={3}
               limit={limits.lorebookDescMax}
-              placeholder="設定集の簡単な紹介"
+              placeholder="設定集の簡単な紹介（任意）"
               onChange={(v) => patch({ description: v })}
             />
+            </div>
           </Section>
           <Section
-            title={`ロアブック項目（${draft.lorebookItems.length}/${LOREBOOK_MAX_ITEMS}）`}
+            title="ロアブック"
             defaultOpen
           >
             {draft.lorebookItems.map((item, idx) => (
-              <div className="sub-card" key={item.id}>
-                <div className="sub-card-head">
-                  <strong>{item.title.trim() || `項目 ${idx + 1}`}</strong>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      patch({
-                        lorebookItems: draft.lorebookItems.filter((_, i) => i !== idx),
-                      })
-                    }
-                  >
-                    削除
-                  </button>
-                </div>
+              <SubCard key={item.id} title={item.title.trim() ? (parsedKeywords(item).length ? `${item.title.trim()} - ${parsedKeywords(item).join(', ')}` : item.title.trim()) : '（無題の項目）'} onDelete={() => patch({ lorebookItems: draft.lorebookItems.filter((_, i) => i !== idx) })}>
                 <Field
-                  label="タイトル"
+                  label="題名"
                   value={item.title}
                   limit={limits.lorebookItemTitleMax}
                   onChange={(v) =>
@@ -826,9 +943,13 @@ export default function Editor({
                   }
                 />
                 <Field
-                  label={`キーワード（最大${LOREBOOK_ITEM_MAX_KEYWORDS}件・「、」区切り）`}
+                  required
+                  tip="キーワードは「、」や「,」で区切って入力します。"
+                  counterText={`各${LOREBOOK_ITEM_MAX_KEYWORD_LENGTH}字以内、${parsedKeywords(item).length}/${LOREBOOK_ITEM_MAX_KEYWORDS}個`}
+                  label="キーワード"
                   value={item.keywords}
-                  rows={2}
+                  rows={3}
+                  placeholder="A、 B、 C"
                   onChange={(v) =>
                     patch({
                       lorebookItems: draft.lorebookItems.map((it, i) =>
@@ -838,11 +959,12 @@ export default function Editor({
                   }
                 />
                 <Field
+                  required
                   label="内容"
                   value={item.content}
                   rows={6}
                   limit={limits.lorebookItemContentMax}
-                  placeholder="項目名、キャラクター設定、世界観、口調、ルールなどをメモ…"
+                  placeholder="500文字以内で内容を入力"
                   onChange={(v) =>
                     patch({
                       lorebookItems: draft.lorebookItems.map((it, i) =>
@@ -851,46 +973,78 @@ export default function Editor({
                     })
                   }
                 />
-              </div>
+              </SubCard>
             ))}
-            <button
-              type="button"
+            <AddBand
+              label={`項目追加(${draft.lorebookItems.length}/${LOREBOOK_MAX_ITEMS})`}
               disabled={draft.lorebookItems.length >= LOREBOOK_MAX_ITEMS}
-              onClick={() =>
-                patch({ lorebookItems: [...draft.lorebookItems, blankLorebookItem()] })
-              }
-            >
-              ＋ 項目を追加
-            </button>
+              onClick={() => patch({ lorebookItems: [...draft.lorebookItems, blankLorebookItem()] })}
+            />
           </Section>
         </>
       )}
 
       {draft.category === 'PROFILE' && (
-        <Section title="トークプロフィール" defaultOpen>
-          <Field
-            label="メモ（一覧に表示する名前）"
+        <div className="plain-editor">
+          <label className="plain-memo-label" htmlFor="plain-title">
+            メモ（一覧に表示する名前）
+          </label>
+          <input
+            id="plain-title"
+            type="text"
+            className="plain-title"
             value={draft.title}
-            onChange={(v) => patch({ title: v })}
+            onChange={(e) => patch({ title: e.target.value })}
           />
-          <Field
-            label="内容"
+          <textarea
+            className="plain-body"
             value={draft.content}
-            rows={16}
             placeholder="トークプロフィールの内容を入力（一覧に1行目が表示されます）…"
-            onChange={(v) => patch({ content: v })}
+            aria-label="内容"
+            onChange={(e) => patch({ content: e.target.value })}
           />
-        </Section>
+          <div className="plain-bottom-bar">
+            <span>
+              {plainText.length} 文字・{plainLines} 行
+            </span>
+            <span className="spacer" />
+            <button
+              type="button"
+              className="icon-button"
+              aria-label="開いた時点に戻す"
+              title="開いた時点に戻す"
+              onClick={() => {
+                if (initialRef.current) setDraft(initialRef.current);
+              }}
+            >
+              <IconUndo size={21} />
+            </button>
+            <button
+              type="button"
+              className="icon-button accent-icon"
+              aria-label="今すぐ保存"
+              title="今すぐ保存"
+              onClick={() => void persist(draftRef.current)}
+            >
+              <IconSave size={21} />
+            </button>
+          </div>
+        </div>
       )}
 
       {draft.category === 'INTRO' && (
         <>
-          <Section title="基本" defaultOpen>
-            <Field
-              label="メモ（一覧に表示する名前）"
+          <div className="plain-head">
+            <label className="plain-memo-label" htmlFor="plain-title">
+              メモ（一覧に表示する名前）
+            </label>
+            <input
+              id="plain-title"
+              type="text"
+              className="plain-title"
               value={draft.title}
               placeholder="例：ユーザーが決めたメモ"
-              onChange={(v) => patch({ title: v })}
+              onChange={(e) => patch({ title: e.target.value })}
             />
             <div className="mode-toggle" role="tablist" aria-label="編集形式">
               <button
@@ -913,7 +1067,7 @@ export default function Editor({
                 テキスト形式
               </button>
             </div>
-          </Section>
+          </div>
 
           <Section
             title={`キャラクター（${draft.introCharacters.length}/${INTRO_MAX_CHARACTERS}）`}
@@ -952,8 +1106,8 @@ export default function Editor({
                 </button>
               </div>
             ))}
-            <button
-              type="button"
+            <AddBand
+              label={`キャラクター追加(${draft.introCharacters.length}/${INTRO_MAX_CHARACTERS})`}
               disabled={draft.introCharacters.length >= INTRO_MAX_CHARACTERS}
               onClick={() =>
                 patch({
@@ -963,12 +1117,10 @@ export default function Editor({
                   ],
                 })
               }
-            >
-              ＋ キャラクターを追加
-            </button>
+            />
           </Section>
 
-          <Section title="イントロ本文" defaultOpen>
+          <Section title="" defaultOpen>
             {introMode === 'chat' ? (
               <MessageList
                 messages={draft.introMessages}
@@ -1002,6 +1154,40 @@ export default function Editor({
               </>
             )}
           </Section>
+          <div className="plain-bottom-bar">
+            <span>
+              {plainText.length} 文字・{plainLines} 行
+            </span>
+            <span className="spacer" />
+            <button
+              type="button"
+              className="icon-button"
+              aria-label="開いた時点に戻す"
+              title="開いた時点に戻す"
+              onClick={() => {
+                if (initialRef.current) {
+                  setDraft(initialRef.current);
+                  setScript(
+                    formatIntroScript(
+                      initialRef.current.introMessages,
+                      initialRef.current.introCharacters,
+                    ),
+                  );
+                }
+              }}
+            >
+              <IconUndo size={21} />
+            </button>
+            <button
+              type="button"
+              className="icon-button accent-icon"
+              aria-label="今すぐ保存"
+              title="今すぐ保存"
+              onClick={() => void persist(draftRef.current)}
+            >
+              <IconSave size={21} />
+            </button>
+          </div>
         </>
       )}
     </div>
