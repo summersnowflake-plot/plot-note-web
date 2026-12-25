@@ -3087,7 +3087,7 @@ export default function Editor({
                   const error =
                     [
                       overLengthCount > 0
-                        ? `${overLengthCount}文字を超過しているキーワードがあります`
+                        ? '文字数制限を超過しているキーワードがあります'
                         : null,
                       overCount
                         ? `キーワードは最大${limits.lorebookKeywordMaxCount}個までです`
