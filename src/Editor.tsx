@@ -481,7 +481,8 @@ function SituationEditor({
   onConfirm: (example: SituationExample) => void;
   onToast: (message: string) => void;
 }) {
-  const messages = example.messages;
+  // 空テキストのメッセージは表示しない（旧データの空フキダシ対策）
+  const messages = example.messages.filter((m) => m.text.trim());
   const [speakerKey, setSpeakerKey] = useState<string>(
     speakers.find((s) => s.role === 'CHARACTER')?.key ??
       speakers[0]?.key ??
