@@ -3316,8 +3316,18 @@ export default function Editor({
                 >
                   <IconCopy size={24} />
                 </button>
+                <button
+                  type="button"
+                  className="standalone-script-asterisk"
+                  aria-label="アスタリスクを入力"
+                  title="アスタリスクを入力"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => insertScriptToken('*')}
+                >
+                  *
+                </button>
               </div>
-              <div className="situation-input-panel standalone-panel">
+              <div className="situation-input-panel standalone-panel standalone-text-panel">
                 <div className="standalone-chip-bar">
                   <div
                     className="standalone-chip-scroll"
@@ -3375,24 +3385,6 @@ export default function Editor({
                       ≡
                     </span>
                     編集
-                  </button>
-                </div>
-                <div className="situation-input-actions standalone-text-actions">
-                  <p className="standalone-text-note">
-                    テキストでの編集時は、上部の文章を
-                    <br />
-                    直接タップして編集してください。
-                  </p>
-                  <span className="spacer" />
-                  <button
-                    type="button"
-                    className="situation-asterisk"
-                    aria-label="アスタリスクを入力"
-                    title="アスタリスクを入力"
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => insertScriptToken('*')}
-                  >
-                    *
                   </button>
                 </div>
               </div>
