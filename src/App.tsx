@@ -65,6 +65,7 @@ import {
   LimitsForm,
   Modal,
   downloadTextFile,
+  dragOverIndex,
   readFileText,
   suppressFlushIds,
 } from './components';
@@ -1046,26 +1047,23 @@ export default function App() {
       const container = listScrollRef.current;
       let over = listDrag.from;
       if (container) {
-        container
-          .querySelectorAll<HTMLElement>('[data-list-index]')
-          .forEach((row) => {
-            const rect = row.getBoundingClientRect();
-            const mid = rect.top + rect.height / 2;
-            const rowIndex = Number(row.dataset.listIndex);
-            if (e.clientY > mid && rowIndex > over) over = rowIndex;
-            if (e.clientY < mid && rowIndex < over) over = rowIndex;
-          });
-        // 端付近では自動スクロール
+        // 端付近では自動スクロール（スクロール後の位置で判定する）
         const cRect = container.getBoundingClientRect();
         if (e.clientY < cRect.top + 48) container.scrollTop -= 12;
         else if (e.clientY > cRect.bottom - 48) container.scrollTop += 12;
+        over = dragOverIndex(container, '[data-list-index]', 'listIndex', listDrag.from, e.clientY);
       }
       // 上下移動のみ（左右には動かさない）
       setListDrag({ ...listDrag, over, dy: e.clientY - listDrag.startY });
     },
     onPointerUp: (e: React.PointerEvent<HTMLElement>) => {
       if (!listDrag || listDrag.pointerId !== e.pointerId) return;
-      const { from, over } = listDrag;
+      const { from } = listDrag;
+      // 最後のmoveが反映前に離されても、離した位置で判定し直す
+      const container = listScrollRef.current;
+      const over = container
+        ? dragOverIndex(container, '[data-list-index]', 'listIndex', from, e.clientY)
+        : listDrag.over;
       setListDrag(null);
       if (over !== from) {
         const next = [...items];

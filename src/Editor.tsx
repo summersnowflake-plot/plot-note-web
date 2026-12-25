@@ -19,6 +19,7 @@ import {
   ExportDialog,
   Modal,
   copyText,
+  dragOverIndex,
   downloadTextFile,
   shareOrCopy,
   suppressFlushIds,
@@ -921,24 +922,21 @@ const MessageChat = forwardRef<
       const container = messagesRef.current;
       let over = drag.from;
       if (container) {
-        const rows = container.querySelectorAll<HTMLElement>('[data-msg-index]');
-        rows.forEach((row) => {
-          const rect = row.getBoundingClientRect();
-          const mid = rect.top + rect.height / 2;
-          const rowIndex = Number(row.dataset.msgIndex);
-          if (e.clientY > mid && rowIndex > over) over = rowIndex;
-          if (e.clientY < mid && rowIndex < over) over = rowIndex;
-        });
-        // 端付近では自動スクロール
+        // 端付近では自動スクロール（スクロール後の位置で判定する）
         const cRect = container.getBoundingClientRect();
         if (e.clientY < cRect.top + 48) container.scrollTop -= 12;
         else if (e.clientY > cRect.bottom - 48) container.scrollTop += 12;
+        over = dragOverIndex(container, '[data-msg-index]', 'msgIndex', drag.from, e.clientY);
       }
       setDrag({ ...drag, over, dy: e.clientY - drag.startY });
     },
     onPointerUp: (e: React.PointerEvent<HTMLElement>) => {
       if (!drag || drag.pointerId !== e.pointerId) return;
-      const { from, over } = drag;
+      const { from } = drag;
+      const container = messagesRef.current;
+      const over = container
+        ? dragOverIndex(container, '[data-msg-index]', 'msgIndex', from, e.clientY)
+        : drag.over;
       setDrag(null);
       if (over !== from) {
         const next = [...messages];
@@ -1437,24 +1435,21 @@ function PlotIntroEditor({
       const row = chipRowRef.current;
       let over = chipDrag.from;
       if (row) {
-        const chips = row.querySelectorAll<HTMLElement>('[data-chip-index]');
-        chips.forEach((chip) => {
-          const rect = chip.getBoundingClientRect();
-          const mid = rect.left + rect.width / 2;
-          const chipIndex = Number(chip.dataset.chipIndex);
-          if (e.clientX > mid && chipIndex > over) over = chipIndex;
-          if (e.clientX < mid && chipIndex < over) over = chipIndex;
-        });
-        // 端付近では横スクロール
+        // 端付近では横スクロール（スクロール後の位置で判定する）
         const rRect = row.getBoundingClientRect();
         if (e.clientX < rRect.left + 40) row.scrollLeft -= 12;
         else if (e.clientX > rRect.right - 40) row.scrollLeft += 12;
+        over = dragOverIndex(row, '[data-chip-index]', 'chipIndex', chipDrag.from, e.clientX, true);
       }
       setChipDrag({ ...chipDrag, over, dx: e.clientX - chipDrag.startX });
     },
     onPointerUp: (e: React.PointerEvent<HTMLElement>) => {
       if (!chipDrag || chipDrag.pointerId !== e.pointerId) return;
-      const { from, over } = chipDrag;
+      const { from } = chipDrag;
+      const row = chipRowRef.current;
+      const over = row
+        ? dragOverIndex(row, '[data-chip-index]', 'chipIndex', from, e.clientX, true)
+        : chipDrag.over;
       setChipDrag(null);
       if (over !== from) {
         const flushed = flushSelected(intros);
@@ -2162,16 +2157,8 @@ function useListDrag(onDrop: (from: number, over: number) => void) {
       const container = containerRef.current;
       let over = drag.from;
       if (container) {
-        container
-          .querySelectorAll<HTMLElement>('[data-drag-index]')
-          .forEach((row) => {
-            const rect = row.getBoundingClientRect();
-            const mid = rect.top + rect.height / 2;
-            const rowIndex = Number(row.dataset.dragIndex);
-            if (e.clientY > mid && rowIndex > over) over = rowIndex;
-            if (e.clientY < mid && rowIndex < over) over = rowIndex;
-          });
         // 端付近では自動スクロール（ポップアップ内はコンテナ、画面内はウィンドウ）
+        // スクロール後の位置で判定する
         if (container.scrollHeight > container.clientHeight + 4) {
           const cRect = container.getBoundingClientRect();
           if (e.clientY < cRect.top + 48) container.scrollTop -= 12;
@@ -2181,12 +2168,17 @@ function useListDrag(onDrop: (from: number, over: number) => void) {
         } else if (e.clientY > window.innerHeight - 72) {
           window.scrollBy(0, 12);
         }
+        over = dragOverIndex(container, '[data-drag-index]', 'dragIndex', drag.from, e.clientY);
       }
       setDrag({ ...drag, over, dy: e.clientY - drag.startY });
     },
     onPointerUp: (e: React.PointerEvent<HTMLElement>) => {
       if (!drag || drag.pointerId !== e.pointerId) return;
-      const { from, over } = drag;
+      const { from } = drag;
+      const container = containerRef.current;
+      const over = container
+        ? dragOverIndex(container, '[data-drag-index]', 'dragIndex', from, e.clientY)
+        : drag.over;
       setDrag(null);
       if (over !== from) onDrop(from, over);
     },
@@ -3066,25 +3058,21 @@ export default function Editor({
       const container = loreListRef.current;
       let over = loreDrag.from;
       if (container) {
-        container
-          .querySelectorAll<HTMLElement>('[data-lore-index]')
-          .forEach((row) => {
-            const rect = row.getBoundingClientRect();
-            const mid = rect.top + rect.height / 2;
-            const rowIndex = Number(row.dataset.loreIndex);
-            if (e.clientY > mid && rowIndex > over) over = rowIndex;
-            if (e.clientY < mid && rowIndex < over) over = rowIndex;
-          });
-        // 端付近では自動スクロール
+        // 端付近では自動スクロール（スクロール後の位置で判定する）
         const cRect = container.getBoundingClientRect();
         if (e.clientY < cRect.top + 48) container.scrollTop -= 12;
         else if (e.clientY > cRect.bottom - 48) container.scrollTop += 12;
+        over = dragOverIndex(container, '[data-lore-index]', 'loreIndex', loreDrag.from, e.clientY);
       }
       setLoreDrag({ ...loreDrag, over, dy: e.clientY - loreDrag.startY });
     },
     onPointerUp: (e: React.PointerEvent<HTMLElement>) => {
       if (!loreDrag || loreDrag.pointerId !== e.pointerId) return;
-      const { from, over } = loreDrag;
+      const { from } = loreDrag;
+      const container = loreListRef.current;
+      const over = container
+        ? dragOverIndex(container, '[data-lore-index]', 'loreIndex', from, e.clientY)
+        : loreDrag.over;
       setLoreDrag(null);
       if (over !== from) {
         const next = [...draft.lorebookItems];
@@ -3114,21 +3102,17 @@ export default function Editor({
       const container = charListRef.current;
       let over = charDrag.from;
       if (container) {
-        container
-          .querySelectorAll<HTMLElement>('[data-char-index]')
-          .forEach((row) => {
-            const rect = row.getBoundingClientRect();
-            const mid = rect.top + rect.height / 2;
-            const rowIndex = Number(row.dataset.charIndex);
-            if (e.clientY > mid && rowIndex > over) over = rowIndex;
-            if (e.clientY < mid && rowIndex < over) over = rowIndex;
-          });
+        over = dragOverIndex(container, '[data-char-index]', 'charIndex', charDrag.from, e.clientY);
       }
       setCharDrag({ ...charDrag, over, dy: e.clientY - charDrag.startY });
     },
     onPointerUp: (e: React.PointerEvent<HTMLElement>) => {
       if (!charDrag || charDrag.pointerId !== e.pointerId) return;
-      const { from, over } = charDrag;
+      const { from } = charDrag;
+      const container = charListRef.current;
+      const over = container
+        ? dragOverIndex(container, '[data-char-index]', 'charIndex', from, e.clientY)
+        : charDrag.over;
       setCharDrag(null);
       if (over !== from) {
         const next = [...draft.introCharacters];

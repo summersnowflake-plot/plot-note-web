@@ -336,3 +336,32 @@ export function ExportDialog({
     </Modal>
   );
 }
+
+/**
+ * ドラッグ並び替えの移動先インデックス判定。
+ * ドラッグ中要素自身（transformでポインターに追従する）は判定から除外する。
+ * 旧判定は自身の矩形も含めていたため、掴んだ位置が中心より下だと
+ * 上方向ドラッグで移動先が元の位置へ引き戻され、破線ハイライトが出なかった。
+ * 閾値は隣の要素の中心ではなく辺（上方向は下辺、下方向は上辺）を使い、
+ * 隣の要素の範囲へ入った時点で移動先としてハイライトする。
+ */
+export function dragOverIndex(
+  container: HTMLElement,
+  selector: string,
+  datasetKey: string,
+  from: number,
+  pos: number,
+  horizontal = false,
+): number {
+  let over = from;
+  container.querySelectorAll<HTMLElement>(selector).forEach((row) => {
+    const rowIndex = Number(row.dataset[datasetKey]);
+    if (!Number.isFinite(rowIndex) || rowIndex === from) return;
+    const rect = row.getBoundingClientRect();
+    const start = horizontal ? rect.left : rect.top;
+    const end = horizontal ? rect.right : rect.bottom;
+    if (rowIndex < from && pos < end && rowIndex < over) over = rowIndex;
+    if (rowIndex > from && pos > start && rowIndex > over) over = rowIndex;
+  });
+  return over;
+}
