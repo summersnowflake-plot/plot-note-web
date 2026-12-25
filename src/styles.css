@@ -704,3 +704,6 @@ button.speaker-chip:hover:not(:disabled) { background: var(--surface-variant); }
 .cat-save-button:hover:not(:disabled) { background: var(--surface-variant); }
 .sort-icon-name { color: #4da3ff; }
 .sort-icon-date { color: var(--primary); }
+
+/* 検索欄のブラウザ標準クリアボタン非表示（アプリ側×と重複するため） */
+input[type="search"]::-webkit-search-cancel-button { display: none; }
