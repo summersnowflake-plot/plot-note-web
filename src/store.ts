@@ -1,15 +1,18 @@
 // ゲスト利用時のローカル保存（IndexedDB）。
 // 外部ライブラリを使わず、素のIndexedDB APIでキー・バリューとして保持する。
 
-import { AppBackupData, sanitizeEntry, sanitizeFolder } from './codec';
+import {
+  AppBackupData,
+  sanitizeEntry,
+  sanitizeFolder,
+  sanitizeTemplateCollections,
+} from './codec';
 import {
   CharLimits,
   DEFAULT_CHAR_LIMITS,
   PlotEntry,
   PlotFolder,
   TemplateCollections,
-  TemplateKind,
-  TextTemplate,
   defaultTemplateCollections,
   normalizeCharLimits,
 } from './types';
@@ -139,29 +142,6 @@ export function guestDataToBackup(data: GuestData): AppBackupData {
 // あるため、テンプレートは既存同期を壊さないよう端末内IndexedDBの別キーに保存する
 // （ログイン時も同期されず、この端末内のみ）。
 
-function sanitizeTemplate(raw: unknown, fallbackId: string): TextTemplate | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const o = raw as Record<string, unknown>;
-  return {
-    id: typeof o.id === 'string' && o.id ? o.id.slice(0, 128) : fallbackId,
-    title: typeof o.title === 'string' ? o.title.slice(0, 500) : '',
-    content: typeof o.content === 'string' ? o.content.slice(0, 100_000) : '',
-  };
-}
-
-function sanitizeTemplateList(raw: unknown, kind: TemplateKind): TextTemplate[] {
-  if (!Array.isArray(raw)) return [];
-  const seen = new Set<string>();
-  const list: TextTemplate[] = [];
-  raw.forEach((item, idx) => {
-    const t = sanitizeTemplate(item, `${kind.toLowerCase()}-template-${idx}`);
-    if (!t || seen.has(t.id)) return;
-    seen.add(t.id);
-    list.push(t);
-  });
-  return list;
-}
-
 /**
  * テンプレートを読み込む。保存記録が無い初回のみ初期テンプレートを登録して
  * 保存するため、初期テンプレートを削除しても再起動で復活しない。
@@ -174,11 +154,7 @@ export async function loadTemplates(): Promise<TemplateCollections> {
       await idbSet(TEMPLATES_KEY, seeded);
       return seeded;
     }
-    const o = raw as Record<string, unknown>;
-    return {
-      PLOT: sanitizeTemplateList(o.PLOT, 'PLOT'),
-      PROFILE: sanitizeTemplateList(o.PROFILE, 'PROFILE'),
-    };
+    return sanitizeTemplateCollections(raw);
   } catch {
     return defaultTemplateCollections();
   }

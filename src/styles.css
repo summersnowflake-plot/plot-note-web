@@ -585,9 +585,10 @@ textarea { resize: vertical; }
   position: fixed; left: 50%;
   bottom: calc(86px + env(safe-area-inset-bottom));
   transform: translateX(-50%);
-  background: #26242f; color: #f2f0ec; border-radius: 999px;
+  background: #26242f; color: #f2f0ec; border-radius: 24px;
   padding: 10px 20px; font-size: 14px; box-shadow: var(--shadow);
   z-index: 60; max-width: 90vw; text-align: center;
+  white-space: pre-line; line-height: 1.5;
 }
 @media (min-width: 900px) {
   .toast { bottom: 28px; }
@@ -1352,11 +1353,13 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
 /* テンプレート一覧・追加編集ポップアップ */
 .template-toolbar { display: flex; justify-content: flex-end; margin-bottom: 10px; }
 .template-search-button {
+  display: inline-flex; align-items: center; gap: 6px;
   border-radius: 999px; padding: 7px 16px; font-weight: 600; font-size: 14px;
   background: var(--surface-low); border: 1px solid var(--border); color: var(--text);
 }
 .template-search-row {
-  display: flex; align-items: center; gap: 8px; margin-bottom: 12px;
+  flex: 1; min-width: 0;
+  display: flex; align-items: center; gap: 8px;
   border: 1px solid var(--border); border-radius: 999px; padding: 4px 8px 4px 14px;
   background: var(--surface-low); color: var(--muted);
 }

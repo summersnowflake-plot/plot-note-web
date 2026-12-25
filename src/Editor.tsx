@@ -2333,41 +2333,41 @@ function TemplateModal({
   return (
     <Modal title="テンプレートを挿入" onClose={onClose}>
       <div className="template-toolbar">
-        <button
-          type="button"
-          className="template-search-button"
-          aria-expanded={searchOpen}
-          onClick={() => {
-            setSearchOpen(!searchOpen);
-            if (searchOpen) setQuery('');
-          }}
-        >
-          🔍検索
-        </button>
-      </div>
-      {searchOpen && (
-        <div className="template-search-row">
-          <IconSearch size={18} />
-          <input
-            type="search"
-            value={query}
-            placeholder="タイトル・本文で検索"
-            aria-label="テンプレートを検索"
-            autoFocus
-            onChange={(e) => setQuery(e.target.value)}
-          />
-          {query && (
+        {searchOpen ? (
+          <div className="template-search-row">
+            <IconSearch size={18} />
+            <input
+              type="search"
+              value={query}
+              placeholder="タイトル・本文で検索"
+              aria-label="テンプレートを検索"
+              autoFocus
+              onChange={(e) => setQuery(e.target.value)}
+            />
             <button
               type="button"
               className="icon-button"
-              aria-label="検索をクリア"
-              onClick={() => setQuery('')}
+              aria-label="検索をキャンセル"
+              onClick={() => {
+                setSearchOpen(false);
+                setQuery('');
+              }}
             >
               <IconClose size={18} />
             </button>
-          )}
-        </div>
-      )}
+          </div>
+        ) : (
+          <button
+            type="button"
+            className="template-search-button"
+            aria-expanded={searchOpen}
+            onClick={() => setSearchOpen(true)}
+          >
+            <IconSearch size={17} />
+            検索
+          </button>
+        )}
+      </div>
 
       {templates.length === 0 ? (
         <p className="template-empty">まだテンプレートがありません</p>
@@ -2829,7 +2829,7 @@ export default function Editor({
       }
     }
     if (!target) {
-      onToast('挿入したい位置にカーソルを合わせてください');
+      onToast('挿入したい位置に\nカーソルを合わせてください');
       return;
     }
     const { el, setValue } = target;

@@ -80,7 +80,9 @@ import {
   clearGuestData,
   guestDataToBackup,
   loadGuestData,
+  loadTemplates,
   saveGuestData,
+  saveTemplates,
 } from './store';
 import {
   CATEGORIES,
@@ -780,15 +782,19 @@ export default function App() {
     }
   };
 
-  const currentBackupData = (): AppBackupData => ({
+  const currentBackupData = async (): Promise<AppBackupData> => ({
     defaultCharLimits: defaultLimits,
     perEntryCharLimits: perEntryLimits,
     folders,
     entries,
+    templates: await loadTemplates(),
   });
 
-  const handleBackupDownload = () => {
-    downloadTextFile(buildBackupFileName(), exportBackupJson(currentBackupData()));
+  const handleBackupDownload = async () => {
+    downloadTextFile(
+      buildBackupFileName(),
+      exportBackupJson(await currentBackupData()),
+    );
     showToast('バックアップをダウンロードしました');
   };
 
@@ -821,6 +827,9 @@ export default function App() {
         }
         await writeBackupToCloud(data);
       }
+      // テンプレートを含むバックアップでは現在のテンプレートを置き換える。
+      // 含まない旧バックアップでは現在のテンプレートをそのまま残す
+      if (data.templates) await saveTemplates(data.templates);
       setSelectedId(null);
       setOpenFolderId('');
       showToast('バックアップを復元しました');
@@ -838,7 +847,11 @@ export default function App() {
     }
     setConfirm({
       title: 'アプリの復元',
-      message: `現在のデータ（エントリー${entries.length}件・フォルダ${folders.length}件）は、バックアップの内容（エントリー${data.entries.length}件・フォルダ${data.folders.length}件）に置き換えられます。よろしいですか？`,
+      message: `現在のデータ（エントリー${entries.length}件・フォルダ${folders.length}件）は、バックアップの内容（エントリー${data.entries.length}件・フォルダ${data.folders.length}件${
+        data.templates
+          ? `・テンプレート${data.templates.PLOT.length + data.templates.PROFILE.length}件`
+          : ''
+      }）に置き換えられます。よろしいですか？`,
       confirmLabel: '復元する',
       onConfirm: () => void applyRestore(data),
     });

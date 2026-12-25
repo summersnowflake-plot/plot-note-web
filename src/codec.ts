@@ -19,6 +19,9 @@ import {
   PlotFolder,
   Role,
   SituationMessage,
+  TemplateCollections,
+  TemplateKind,
+  TextTemplate,
   blankCharacter,
   blankIntroCharacter,
   blankTalkProfile,
@@ -361,6 +364,44 @@ export interface AppBackupData {
   perEntryCharLimits: Record<string, CharLimits>;
   folders: PlotFolder[];
   entries: PlotEntry[];
+  /**
+   * テンプレート（プロット／トークプロフィール別）。
+   * バックアップJSONでは未知項目 `templates` として追加する形にし、
+   * 既存項目は変更しないためAndroid版の読み込みを壊さない。
+   * テンプレートを含まない旧バックアップでは undefined になる。
+   */
+  templates?: TemplateCollections;
+}
+
+function sanitizeTemplate(raw: unknown, fallbackId: string): TextTemplate | null {
+  const o = asObj(raw);
+  if (!o) return null;
+  return {
+    id: typeof o.id === 'string' && o.id ? o.id.slice(0, 128) : fallbackId,
+    title: str(o.title, 500),
+    content: str(o.content, 100_000),
+  };
+}
+
+function sanitizeTemplateList(raw: unknown, kind: TemplateKind): TextTemplate[] {
+  const seen = new Set<string>();
+  const list: TextTemplate[] = [];
+  asArr(raw).forEach((item, idx) => {
+    const t = sanitizeTemplate(item, `${kind.toLowerCase()}-template-${idx}`);
+    if (!t || seen.has(t.id)) return;
+    seen.add(t.id);
+    list.push(t);
+  });
+  return list;
+}
+
+/** 保存記録／バックアップ内のテンプレートを検証して取り出す */
+export function sanitizeTemplateCollections(raw: unknown): TemplateCollections {
+  const o = asObj(raw);
+  return {
+    PLOT: sanitizeTemplateList(o?.PLOT, 'PLOT'),
+    PROFILE: sanitizeTemplateList(o?.PROFILE, 'PROFILE'),
+  };
 }
 
 export function buildBackupFileName(date = new Date()): string {
@@ -409,6 +450,22 @@ export function exportBackupJson(data: AppBackupData): string {
       updatedAtMs: f.updatedAtMs || 0,
     })),
     entries: data.entries.map(entryToBackupJson),
+    ...(data.templates
+      ? {
+          templates: {
+            PLOT: data.templates.PLOT.map((t) => ({
+              id: t.id,
+              title: t.title,
+              content: t.content,
+            })),
+            PROFILE: data.templates.PROFILE.map((t) => ({
+              id: t.id,
+              title: t.title,
+              content: t.content,
+            })),
+          },
+        }
+      : {}),
   };
   return JSON.stringify(root, null, 2);
 }
@@ -445,7 +502,11 @@ export function parseBackup(rawText: string): AppBackupData | null {
   const entries = asArr(root.entries)
     .map((e) => sanitizeEntry(e))
     .filter((e): e is PlotEntry => e !== null && e.title.trim() !== '');
-  return { defaultCharLimits, perEntryCharLimits, folders, entries };
+  // テンプレートを含まない旧バックアップでは templates を付けず、
+  // 復元側で現在のテンプレートをそのまま残せるようにする
+  const templates =
+    'templates' in root ? sanitizeTemplateCollections(root.templates) : undefined;
+  return { defaultCharLimits, perEntryCharLimits, folders, entries, templates };
 }
 
 // ---------- 単一エントリー（plotNoteVersion: 1） ----------
@@ -732,6 +793,8 @@ export function remapBackupIds(data: AppBackupData): AppBackupData {
     perEntryCharLimits,
     folders,
     entries,
+    // テンプレートIDは端末内でのみ使うため振り直さずそのまま通す
+    templates: data.templates,
   };
 }
 
