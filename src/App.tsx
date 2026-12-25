@@ -1781,7 +1781,11 @@ export default function App() {
                   <button
                     key={field}
                     type="button"
-                    className={sort.field === field ? 'sort-option active' : 'sort-option'}
+                    className={
+                      sort.field === field
+                        ? `sort-option active ${sort.ascending ? 'ascending' : 'descending'}`
+                        : 'sort-option'
+                    }
                     onClick={() => handleSortSelect(field)}
                   >
                     <span className="sort-circle">

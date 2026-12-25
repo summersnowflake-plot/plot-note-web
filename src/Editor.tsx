@@ -191,7 +191,6 @@ interface FieldProps {
   counterText?: string;
   note?: string;
   onCopy?: () => void;
-  onTip?: () => void;
 }
 
 function Field({
@@ -205,7 +204,6 @@ function Field({
   counterText,
   note,
   onCopy,
-  onTip,
 }: FieldProps) {
   const over = limit !== undefined && value.length > limit;
   const counter =
@@ -218,18 +216,6 @@ function Field({
           {label}
         </span>
         <span className="field-label-actions">
-          {onTip && (
-            <button
-              type="button"
-              className="field-tip"
-              onClick={(e) => {
-                e.preventDefault();
-                onTip();
-              }}
-            >
-              ? Tip
-            </button>
-          )}
           {onCopy && (
             <button
               type="button"
@@ -1753,7 +1739,6 @@ export default function Editor({
   const introKeyboardInset = useKeyboardInset(entry.category === 'INTRO');
   const [menuOpen, setMenuOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
-  const [tipOpen, setTipOpen] = useState(false);
   const [clearConfirm, setClearConfirm] = useState(false);
   const [loreOpenMap, setLoreOpenMap] = useState<Record<string, boolean>>({});
   const [introCharOpenMap, setIntroCharOpenMap] = useState<
@@ -2798,7 +2783,6 @@ export default function Editor({
                   note={`各${LOREBOOK_ITEM_MAX_KEYWORD_LENGTH}字以内、最大${LOREBOOK_ITEM_MAX_KEYWORDS}個まで`}
                   counterText={`${parsedKeywords(item).length}/${LOREBOOK_ITEM_MAX_KEYWORDS}個`}
                   onCopy={() => copyField('キーワード', item.keywords)}
-                  onTip={() => setTipOpen(true)}
                   onChange={(v) =>
                     patch({
                       lorebookItems: draft.lorebookItems.map((it, i) =>
@@ -3078,6 +3062,11 @@ export default function Editor({
                   </button>
                 </div>
                 <div className="situation-input-actions standalone-text-actions">
+                  <p className="standalone-text-note">
+                    テキストでの編集時は、上部の文章を
+                    <br />
+                    直接タップして編集してください。
+                  </p>
                   <span className="spacer" />
                   <button
                     type="button"
@@ -3393,23 +3382,6 @@ export default function Editor({
           onSelect={handleExportSelect}
           onClose={() => setExportOpen(false)}
         />
-      )}
-      {tipOpen && (
-        <Modal title="キーワードのコツ" onClose={() => setTipOpen(false)}>
-          <p>
-            「、」または「,」で区切って最大{LOREBOOK_ITEM_MAX_KEYWORDS}
-            個まで入力できます。
-            <br />
-            各キーワードは{LOREBOOK_ITEM_MAX_KEYWORD_LENGTH}文字以内にしてください。
-            <br />
-            会話中に登場しやすい呼び名や固有名詞を入れると管理しやすくなります。
-          </p>
-          <div className="modal-actions">
-            <button type="button" className="primary" onClick={() => setTipOpen(false)}>
-              OK
-            </button>
-          </div>
-        </Modal>
       )}
       {clearConfirm && (
         <Modal title="本文をクリアしますか？" onClose={() => setClearConfirm(false)}>
