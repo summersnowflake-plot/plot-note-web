@@ -47,18 +47,31 @@ export const IconSearch = ({ size = 22, className }: IconProps) =>
     </>,
   );
 
+// 設定アイコン: 花添付の歯車画像（256×256）を64×64アルファマスクPNG化して埋め込み。
+// CSS mask + currentColor でライト/ダーク両テーマのアイコン色に追従する。
+const GEAR_MASK =
+  'url(data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAADfklEQVR42uWbS0tVURTHf2pECvYw0x7a7WFBI0VKBSEcVPQYGD76IjrQS59EtIZB0mNoio0KLRTNgQ2EopS0MnqYlWHYwH0o5N7Tfq3TPecu2ANhr9f/7r32WussIVqqAOaBjSzrpdqTWLof4nywBpMMwHsNAJaSDMCaBgBrURpUEDEAG7lmV2GEzu8w2FuSywCUW+raZ7B3t6WOMmkAhv4KZK2GvHuFwAK4AqwDH4BhqdMymSFgpQ34z2oEwGC1GMhNZ+Cf9O38dIixfRr8RcBDAwBGFc+/qC9ExrTkL791jWXhPQUMGDi+dfUDJ7PIHtPgdz4JIwbGLgPHFF8HMOXgeKZfs1PJPgK8MeAdsn1vi4FvCUnAdgIrNgnHRkIAKLB9Bi8mwPlWVwE9Hu9y1KvHF4p9MXS+3/dRGo+R8xNS1eDbGHRsPpvUEqa1QH0Mgl6tdD8g159GI5+2GQrv9GDggur7TQKvVc5fDTQA7cABR/ltwF0pdGcdAtMs0KSho0EFMVs9M1LOpxyMSlvo63bQVyMBgG1V1+54nG103pRqaJquLg96bTNRpyi6S5WdjcB51Wb6n3dxzkL/qLL9tCrTS8OanIPAIrDqMRur8whAvUe71lQ/4V6Q1C0IpKLLAldwScDOpULgkICxt2Iis1Lqw8i4gMwnEoZKAfAqJjLFAPglILMoTgCkYiJTDIBGAZlNQrbKPC8Cdi4L2LmASgbuqD++eBTus3lS59GuVTbnlG4T8qW7FDiqStNzKq00VTTnEYAZC/3DwAWVCqeAPTgOXtig3evB+a6oi6FsdMPSkA4Hne2WOgckAKhxuHfdFvquO+hLSb0Yz3Dr1es8j83Ac8fWm1hXuE29GC60qGQ8DZ4hYD9wRjVdqxzlX8Ng2DLv2+KmmWCK3KcqySvwSbXLcpneAZUSJ2AiBs4Hma33fkQ/efx5vJc8HpBojbHzwbrkEgTzekiqlORQsQ0AK8ADwwzvsEK7E4+jqvwZlCwAjrM5FK1LI8B3F+Uuo7InHF+QATbHbTNRJKOyAYWNveoOS5s0VUbRG94Im16b8n2PXMflWwwAaDaQG8m4fEDBV+J14LIhb61gP/EqmsPRPqjMku+gAQDVljrKyWEqMQBge07Wzh4or/9tDuCnxp4fURoUNQAfNfZ8TTIAjzT2PCbBVAG8CAl+8ybdHB/0GzVIMi36sz0iAAAAAElFTkSuQmCC)';
+
 export const IconGear = ({ size = 22, className }: IconProps) => (
-  <svg
-    width={size}
-    height={size}
-    viewBox="0 0 24 24"
-    fill="currentColor"
+  <span
     className={className}
     aria-hidden="true"
-    focusable="false"
-  >
-    <path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.62-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.37-.29.59-.22l2.03-1.58c.18-.14.23-.41.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z" />
-  </svg>
+    style={{
+      display: 'inline-block',
+      flex: 'none',
+      width: size,
+      height: size,
+      background: 'currentColor',
+      WebkitMaskImage: GEAR_MASK,
+      maskImage: GEAR_MASK,
+      WebkitMaskSize: 'contain',
+      maskSize: 'contain',
+      WebkitMaskRepeat: 'no-repeat',
+      maskRepeat: 'no-repeat',
+      WebkitMaskPosition: 'center',
+      maskPosition: 'center',
+    }}
+  />
 );
 
 export const IconDoc = ({ size = 24, className }: IconProps) =>
