@@ -1,0 +1,1692 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  User,
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+} from 'firebase/auth';
+import {
+  Timestamp,
+  collection,
+  deleteDoc,
+  doc,
+  getDocs,
+  onSnapshot,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  writeBatch,
+} from 'firebase/firestore';
+import Editor from './Editor';
+import { LimitsForm, Modal, downloadTextFile, readFileText } from './components';
+import {
+  AppBackupData,
+  buildBackupFileName,
+  buildSafeFileName,
+  entryToExportText,
+  exportBackupJson,
+  exportEntryJson,
+  parseBackup,
+  parseImport,
+  parseIntroScript,
+  remapBackupIds,
+  sanitizeEntry,
+  sanitizeFolder,
+} from './codec';
+import { firebaseConfigured, getFirebase } from './firebase';
+import {
+  EMPTY_GUEST_DATA,
+  GuestData,
+  clearGuestData,
+  guestDataToBackup,
+  loadGuestData,
+  saveGuestData,
+} from './store';
+import {
+  CATEGORIES,
+  CATEGORY_TEMPLATES,
+  Category,
+  CharLimits,
+  DEFAULT_CHAR_LIMITS,
+  FOLDER_MAX_NAME_LENGTH,
+  PlotEntry,
+  PlotFolder,
+  blankCharacter,
+  blankLorebookItem,
+  blankTalkProfile,
+  cardPreviewLine,
+  emptyEntry,
+  isValidDocId,
+  newDocId,
+  normalizeCharLimits,
+} from './types';
+
+type ThemeMode = 'auto' | 'light' | 'dark';
+type SortField = 'manual' | 'name' | 'date';
+
+interface SortOption {
+  field: SortField;
+  ascending: boolean;
+}
+
+interface ConfirmState {
+  title: string;
+  message: string;
+  confirmLabel: string;
+  onConfirm: () => void;
+}
+
+interface PromptState {
+  title: string;
+  label: string;
+  initial: string;
+  maxLength?: number;
+  onSubmit: (value: string) => void;
+}
+
+const THEME_KEY = 'plotnote-theme';
+const SORT_KEY = 'plotnote-sort';
+
+function loadTheme(): ThemeMode {
+  const v = localStorage.getItem(THEME_KEY);
+  return v === 'light' || v === 'dark' ? v : 'auto';
+}
+
+function loadSort(): SortOption {
+  try {
+    const raw = localStorage.getItem(SORT_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as SortOption;
+      if (parsed.field === 'name' || parsed.field === 'date' || parsed.field === 'manual') {
+        return { field: parsed.field, ascending: parsed.ascending === true };
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return { field: 'manual', ascending: true };
+}
+
+function entrySearchText(entry: PlotEntry): string {
+  return [
+    entry.title,
+    entry.subtitle,
+    entry.description,
+    entry.narrator,
+    entry.memo,
+    entry.content,
+    entry.publicIntro,
+    ...entry.characters.flatMap((c) => [c.name, c.shortIntro, c.detail]),
+    ...entry.lorebookItems.flatMap((i) => [i.title, i.keywords, i.content]),
+    ...entry.talkProfiles.flatMap((t) => [t.name, t.shortIntro, t.description]),
+    ...entry.introCharacters.map((c) => c.name),
+  ]
+    .join('\n')
+    .toLowerCase();
+}
+
+function sortEntries(entries: PlotEntry[], sort: SortOption): PlotEntry[] {
+  const list = [...entries];
+  if (sort.field === 'name') {
+    list.sort((a, b) => {
+      const cmp = a.title.localeCompare(b.title, 'ja');
+      return sort.ascending ? cmp : -cmp;
+    });
+  } else if (sort.field === 'date') {
+    list.sort((a, b) =>
+      sort.ascending ? a.updatedAtMs - b.updatedAtMs : b.updatedAtMs - a.updatedAtMs,
+    );
+  } else {
+    list.sort(
+      (a, b) => a.sortOrder - b.sortOrder || b.updatedAtMs - a.updatedAtMs,
+    );
+  }
+  return list;
+}
+
+// Firestoreへ送るペイロード（セキュリティルールの許可キー内）
+function entryFields(entry: PlotEntry) {
+  return {
+    title: (entry.title.trim() || '（無題）').slice(0, 500),
+    subtitle: entry.subtitle.slice(0, 500),
+    description: entry.description.slice(0, 100_000),
+    narrator: entry.narrator.slice(0, 100_000),
+    publicIntro: entry.publicIntro.slice(0, 100_000),
+    memo: entry.memo.slice(0, 100_000),
+    content: entry.content.slice(0, 100_000),
+    lorebookItems: entry.lorebookItems.map((i) => ({ ...i })),
+    characters: entry.characters.map((c) => ({ ...c })),
+    talkProfiles: entry.talkProfiles.map((t) => ({ ...t })),
+    situationExamples: entry.situationExamples.map((ex) => ({
+      id: ex.id,
+      messages: ex.messages.map((m) => ({ ...m })),
+    })),
+    plotIntros: entry.plotIntros.map((pi) => ({
+      id: pi.id,
+      title: pi.title.slice(0, 500),
+      summary: pi.summary,
+      messages: pi.messages.map((m) => ({ ...m })),
+    })),
+    introCharacters: entry.introCharacters.map((c) => ({ ...c })),
+    introMessages: entry.introMessages.map((m) => ({ ...m })),
+    folderId: entry.folderId.slice(0, 128),
+    sortOrder: Math.trunc(entry.sortOrder),
+  };
+}
+
+function pastTimestamp(ms: number) {
+  if (ms > 0 && ms <= Date.now()) return Timestamp.fromMillis(ms);
+  return serverTimestamp();
+}
+
+export default function App() {
+  const [theme, setTheme] = useState<ThemeMode>(loadTheme);
+  const [screen, setScreen] = useState<'start' | 'main'>('start');
+  const [category, setCategory] = useState<Category>('PLOT');
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [openFolderId, setOpenFolderId] = useState<string>('');
+  const [panel, setPanel] = useState<null | 'sort' | 'search'>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [sort, setSort] = useState<SortOption>(loadSort);
+  const [selectMode, setSelectMode] = useState(false);
+  const [checked, setChecked] = useState<Set<string>>(new Set());
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [limitsDialog, setLimitsDialog] = useState<
+    null | { kind: 'default' } | { kind: 'entry'; entryId: string }
+  >(null);
+  const [confirm, setConfirm] = useState<ConfirmState | null>(null);
+  const [prompt, setPrompt] = useState<PromptState | null>(null);
+  const [promptValue, setPromptValue] = useState('');
+  const [moveTarget, setMoveTarget] = useState<string[] | null>(null);
+  const [toast, setToast] = useState('');
+  const [dragId, setDragId] = useState<string | null>(null);
+
+  const [guest, setGuest] = useState<GuestData>(EMPTY_GUEST_DATA);
+  const [guestLoaded, setGuestLoaded] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [authChecked, setAuthChecked] = useState(!firebaseConfigured);
+  const [cloudEntries, setCloudEntries] = useState<PlotEntry[]>([]);
+  const [cloudFolders, setCloudFolders] = useState<PlotFolder[]>([]);
+  const [cloudLimits, setCloudLimits] = useState<{
+    defaultCharLimits: CharLimits;
+    perEntryCharLimits: Record<string, CharLimits>;
+  } | null>(null);
+  const [migrationPrompt, setMigrationPrompt] = useState(false);
+
+  const backupInputRef = useRef<HTMLInputElement>(null);
+  const importInputRef = useRef<HTMLInputElement>(null);
+  const toastTimer = useRef<number | null>(null);
+
+  const showToast = useCallback((message: string) => {
+    setToast(message);
+    if (toastTimer.current) window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToast(''), 4000);
+  }, []);
+
+  const isCloud = user !== null;
+  const entries = isCloud ? cloudEntries : guest.entries;
+  const folders = isCloud ? cloudFolders : guest.folders;
+  const defaultLimits = isCloud
+    ? (cloudLimits?.defaultCharLimits ?? DEFAULT_CHAR_LIMITS)
+    : guest.defaultCharLimits;
+  const perEntryLimits = isCloud
+    ? (cloudLimits?.perEntryCharLimits ?? {})
+    : guest.perEntryCharLimits;
+
+  // テーマ適用
+  useEffect(() => {
+    localStorage.setItem(THEME_KEY, theme);
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const apply = () => {
+      const resolved =
+        theme === 'auto' ? (mq.matches ? 'dark' : 'light') : theme;
+      document.documentElement.dataset.theme = resolved;
+    };
+    apply();
+    mq.addEventListener('change', apply);
+    return () => mq.removeEventListener('change', apply);
+  }, [theme]);
+
+  useEffect(() => {
+    localStorage.setItem(SORT_KEY, JSON.stringify(sort));
+  }, [sort]);
+
+  // ゲストデータ読み込み
+  useEffect(() => {
+    let cancelled = false;
+    void loadGuestData().then((data) => {
+      if (!cancelled) {
+        setGuest(data);
+        setGuestLoaded(true);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // 認証状態
+  useEffect(() => {
+    const fb = getFirebase();
+    if (!fb) return;
+    return onAuthStateChanged(fb.auth, (u) => {
+      setUser(u);
+      setAuthChecked(true);
+      if (!u) {
+        setCloudEntries([]);
+        setCloudFolders([]);
+        setCloudLimits(null);
+      }
+    });
+  }, []);
+
+  // Firestore購読（ログイン中のみ）
+  useEffect(() => {
+    const fb = getFirebase();
+    if (!fb || !user) return;
+    const uid = user.uid;
+    const unsubEntries = onSnapshot(
+      collection(fb.db, 'users', uid, 'entries'),
+      (snap) => {
+        setCloudEntries(
+          snap.docs
+            .map((d) => {
+              const data = d.data();
+              return sanitizeEntry(
+                {
+                  ...data,
+                  id: d.id,
+                  createdAtMs:
+                    data.createdAt instanceof Timestamp
+                      ? data.createdAt.toMillis()
+                      : 0,
+                  updatedAtMs:
+                    data.updatedAt instanceof Timestamp
+                      ? data.updatedAt.toMillis()
+                      : 0,
+                },
+                d.id,
+              );
+            })
+            .filter((e): e is PlotEntry => e !== null),
+        );
+      },
+      () => showToast('データの読み込みに失敗しました'),
+    );
+    const unsubFolders = onSnapshot(
+      collection(fb.db, 'users', uid, 'folders'),
+      (snap) => {
+        setCloudFolders(
+          snap.docs
+            .map((d) => {
+              const data = d.data();
+              return sanitizeFolder(
+                {
+                  ...data,
+                  id: d.id,
+                  createdAtMs:
+                    data.createdAt instanceof Timestamp
+                      ? data.createdAt.toMillis()
+                      : 0,
+                  updatedAtMs:
+                    data.updatedAt instanceof Timestamp
+                      ? data.updatedAt.toMillis()
+                      : 0,
+                },
+                d.id,
+              );
+            })
+            .filter((f): f is PlotFolder => f !== null),
+        );
+      },
+      () => showToast('フォルダの読み込みに失敗しました'),
+    );
+    const unsubSettings = onSnapshot(
+      doc(fb.db, 'users', uid, 'settings', 'preferences'),
+      (snap) => {
+        if (!snap.exists()) {
+          setCloudLimits(null);
+          return;
+        }
+        const data = snap.data();
+        try {
+          const def = normalizeCharLimits(
+            JSON.parse(String(data.defaultCharLimitsJson ?? '{}')) as Partial<CharLimits>,
+          );
+          const perRaw = JSON.parse(
+            String(data.perEntryCharLimitsJson ?? '{}'),
+          ) as Record<string, Partial<CharLimits>>;
+          const per: Record<string, CharLimits> = {};
+          for (const [id, v] of Object.entries(perRaw)) {
+            per[id] = normalizeCharLimits(v, def);
+          }
+          setCloudLimits({ defaultCharLimits: def, perEntryCharLimits: per });
+        } catch {
+          setCloudLimits(null);
+        }
+      },
+      () => showToast('設定の読み込みに失敗しました'),
+    );
+    return () => {
+      unsubEntries();
+      unsubFolders();
+      unsubSettings();
+    };
+  }, [user, showToast]);
+
+  // ログイン時のローカルデータ移行確認
+  useEffect(() => {
+    if (!user || !guestLoaded) return;
+    const flagKey = `plotnote-migration-asked-${user.uid}`;
+    if (localStorage.getItem(flagKey)) return;
+    if (guest.entries.length > 0 || guest.folders.length > 0) {
+      setMigrationPrompt(true);
+    }
+  }, [user, guestLoaded, guest.entries.length, guest.folders.length]);
+
+  // ---------- 永続化ヘルパー ----------
+  const persistGuest = useCallback(async (data: GuestData) => {
+    setGuest(data);
+    await saveGuestData(data);
+  }, []);
+
+  const saveCloudLimits = useCallback(
+    async (
+      def: CharLimits,
+      per: Record<string, CharLimits>,
+    ): Promise<void> => {
+      const fb = getFirebase();
+      if (!fb || !user) return;
+      setCloudLimits({ defaultCharLimits: def, perEntryCharLimits: per });
+      await setDoc(doc(fb.db, 'users', user.uid, 'settings', 'preferences'), {
+        userId: user.uid,
+        defaultCharLimitsJson: JSON.stringify(def),
+        perEntryCharLimitsJson: JSON.stringify(per),
+        updatedAt: serverTimestamp(),
+      });
+    },
+    [user],
+  );
+
+  const saveEntry = useCallback(
+    async (entry: PlotEntry): Promise<void> => {
+      if (!user) {
+        const exists = guest.entries.some((e) => e.id === entry.id);
+        const nextEntries = exists
+          ? guest.entries.map((e) => (e.id === entry.id ? entry : e))
+          : [...guest.entries, entry];
+        await persistGuest({ ...guest, entries: nextEntries });
+        return;
+      }
+      const fb = getFirebase();
+      if (!fb) return;
+      const ref = doc(fb.db, 'users', user.uid, 'entries', entry.id);
+      if (cloudEntries.some((e) => e.id === entry.id)) {
+        await updateDoc(ref, {
+          ...entryFields(entry),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(ref, {
+          userId: user.uid,
+          category: entry.category,
+          ...entryFields(entry),
+          createdAt: pastTimestamp(entry.createdAtMs),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    },
+    [user, guest, cloudEntries, persistGuest],
+  );
+
+  const createEntryDoc = useCallback(
+    async (entry: PlotEntry): Promise<void> => {
+      if (!user) {
+        await persistGuest({ ...guest, entries: [...guest.entries, entry] });
+        return;
+      }
+      const fb = getFirebase();
+      if (!fb) return;
+      await setDoc(doc(fb.db, 'users', user.uid, 'entries', entry.id), {
+        userId: user.uid,
+        category: entry.category,
+        ...entryFields(entry),
+        createdAt: pastTimestamp(entry.createdAtMs),
+        updatedAt: serverTimestamp(),
+      });
+    },
+    [user, guest, persistGuest],
+  );
+
+  const deleteEntries = useCallback(
+    async (ids: string[]): Promise<void> => {
+      const idSet = new Set(ids);
+      const nextPer = { ...perEntryLimits };
+      ids.forEach((id) => delete nextPer[id]);
+      if (!user) {
+        await persistGuest({
+          ...guest,
+          entries: guest.entries.filter((e) => !idSet.has(e.id)),
+          perEntryCharLimits: nextPer,
+        });
+        return;
+      }
+      const fb = getFirebase();
+      if (!fb) return;
+      for (let i = 0; i < ids.length; i += 400) {
+        const batch = writeBatch(fb.db);
+        ids.slice(i, i + 400).forEach((id) => {
+          batch.delete(doc(fb.db, 'users', user.uid, 'entries', id));
+        });
+        await batch.commit();
+      }
+      if (Object.keys(nextPer).length !== Object.keys(perEntryLimits).length) {
+        await saveCloudLimits(defaultLimits, nextPer);
+      }
+    },
+    [user, guest, perEntryLimits, defaultLimits, persistGuest, saveCloudLimits],
+  );
+
+  const saveFolder = useCallback(
+    async (folder: PlotFolder): Promise<void> => {
+      if (!user) {
+        const exists = guest.folders.some((f) => f.id === folder.id);
+        await persistGuest({
+          ...guest,
+          folders: exists
+            ? guest.folders.map((f) => (f.id === folder.id ? folder : f))
+            : [...guest.folders, folder],
+        });
+        return;
+      }
+      const fb = getFirebase();
+      if (!fb) return;
+      const ref = doc(fb.db, 'users', user.uid, 'folders', folder.id);
+      if (cloudFolders.some((f) => f.id === folder.id)) {
+        await updateDoc(ref, {
+          name: folder.name.slice(0, FOLDER_MAX_NAME_LENGTH),
+          sortOrder: Math.trunc(folder.sortOrder),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(ref, {
+          userId: user.uid,
+          category: folder.category,
+          name: folder.name.slice(0, FOLDER_MAX_NAME_LENGTH),
+          sortOrder: Math.trunc(folder.sortOrder),
+          createdAt: pastTimestamp(folder.createdAtMs),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    },
+    [user, guest, cloudFolders, persistGuest],
+  );
+
+  const deleteFolderDoc = useCallback(
+    async (folderId: string): Promise<void> => {
+      if (!user) {
+        await persistGuest({
+          ...guest,
+          folders: guest.folders.filter((f) => f.id !== folderId),
+        });
+        return;
+      }
+      const fb = getFirebase();
+      if (!fb) return;
+      await deleteDoc(doc(fb.db, 'users', user.uid, 'folders', folderId));
+    },
+    [user, guest, persistGuest],
+  );
+
+  // ---------- 認証 ----------
+  const handleLogin = async () => {
+    const fb = getFirebase();
+    if (!fb) {
+      showToast('Firebase設定が未完了のため、現在ログインできません');
+      return;
+    }
+    try {
+      await signInWithPopup(fb.auth, fb.googleProvider);
+      showToast('ログインしました');
+    } catch {
+      showToast('ログインに失敗しました');
+    }
+  };
+
+  const handleLogout = async () => {
+    const fb = getFirebase();
+    if (!fb) return;
+    try {
+      await signOut(fb.auth);
+      setSelectedId(null);
+      showToast('ログアウトしました（ゲストデータに戻ります）');
+    } catch {
+      showToast('ログアウトに失敗しました');
+    }
+  };
+
+  // ---------- 移行・復元 ----------
+  const writeBackupToCloud = async (data: AppBackupData): Promise<void> => {
+    const fb = getFirebase();
+    if (!fb || !user) return;
+    const uid = user.uid;
+    const remapped = remapBackupIds(data);
+    // フォルダ→エントリーの順にバッチ書き込み（400件ずつ）
+    const folderOps = remapped.folders.map((f) => ({
+      ref: doc(fb.db, 'users', uid, 'folders', f.id),
+      payload: {
+        userId: uid,
+        category: f.category,
+        name: f.name.slice(0, FOLDER_MAX_NAME_LENGTH),
+        sortOrder: Math.trunc(f.sortOrder),
+        createdAt: pastTimestamp(f.createdAtMs),
+        updatedAt: serverTimestamp(),
+      },
+    }));
+    const entryOps = remapped.entries.map((e) => ({
+      ref: doc(fb.db, 'users', uid, 'entries', e.id),
+      payload: {
+        userId: uid,
+        category: e.category,
+        ...entryFields(e),
+        createdAt: pastTimestamp(e.createdAtMs),
+        updatedAt: serverTimestamp(),
+      },
+    }));
+    for (const ops of [folderOps, entryOps]) {
+      for (let i = 0; i < ops.length; i += 400) {
+        const batch = writeBatch(fb.db);
+        ops.slice(i, i + 400).forEach((op) => batch.set(op.ref, op.payload));
+        await batch.commit();
+      }
+    }
+    await saveCloudLimits(remapped.defaultCharLimits, remapped.perEntryCharLimits);
+  };
+
+  const handleMigration = async (migrate: boolean) => {
+    if (!user) return;
+    localStorage.setItem(`plotnote-migration-asked-${user.uid}`, '1');
+    setMigrationPrompt(false);
+    if (!migrate) return;
+    try {
+      // 既存クラウドIDと衝突する場合は振り直す
+      const fb = getFirebase();
+      if (fb) {
+        const [entrySnap, folderSnap] = await Promise.all([
+          getDocs(collection(fb.db, 'users', user.uid, 'entries')),
+          getDocs(collection(fb.db, 'users', user.uid, 'folders')),
+        ]);
+        const existingEntryIds = new Set(entrySnap.docs.map((d) => d.id));
+        const existingFolderIds = new Set(folderSnap.docs.map((d) => d.id));
+        const data = guestDataToBackup(guest);
+        const folderMap = new Map<string, string>();
+        data.folders = data.folders.map((f) => {
+          if (existingFolderIds.has(f.id) || !isValidDocId(f.id)) {
+            const next = { ...f, id: newDocId() };
+            folderMap.set(f.id, next.id);
+            return next;
+          }
+          return f;
+        });
+        const per: Record<string, CharLimits> = {};
+        data.entries = data.entries.map((e) => {
+          const folderId = e.folderId ? (folderMap.get(e.folderId) ?? e.folderId) : '';
+          if (existingEntryIds.has(e.id) || !isValidDocId(e.id)) {
+            const next = { ...e, id: newDocId(), folderId };
+            if (data.perEntryCharLimits[e.id]) per[next.id] = data.perEntryCharLimits[e.id];
+            return next;
+          }
+          if (data.perEntryCharLimits[e.id]) per[e.id] = data.perEntryCharLimits[e.id];
+          return { ...e, folderId };
+        });
+        data.perEntryCharLimits = per;
+        await writeBackupToCloud(data);
+      }
+      await clearGuestData();
+      setGuest(EMPTY_GUEST_DATA);
+      showToast('ローカルデータをアカウントへ移行しました');
+    } catch {
+      showToast('移行に失敗しました。ローカルデータは残っています');
+    }
+  };
+
+  const currentBackupData = (): AppBackupData => ({
+    defaultCharLimits: defaultLimits,
+    perEntryCharLimits: perEntryLimits,
+    folders,
+    entries,
+  });
+
+  const handleBackupDownload = () => {
+    downloadTextFile(buildBackupFileName(), exportBackupJson(currentBackupData()));
+    showToast('バックアップをダウンロードしました');
+  };
+
+  const applyRestore = async (data: AppBackupData) => {
+    try {
+      if (!user) {
+        const remapped = remapBackupIds(data);
+        await persistGuest({
+          entries: remapped.entries,
+          folders: remapped.folders,
+          defaultCharLimits: remapped.defaultCharLimits,
+          perEntryCharLimits: remapped.perEntryCharLimits,
+        });
+      } else {
+        const fb = getFirebase();
+        if (!fb) return;
+        // 既存のクラウドデータを全削除してから書き込む
+        const [entrySnap, folderSnap] = await Promise.all([
+          getDocs(collection(fb.db, 'users', user.uid, 'entries')),
+          getDocs(collection(fb.db, 'users', user.uid, 'folders')),
+        ]);
+        const refs = [
+          ...entrySnap.docs.map((d) => d.ref),
+          ...folderSnap.docs.map((d) => d.ref),
+        ];
+        for (let i = 0; i < refs.length; i += 400) {
+          const batch = writeBatch(fb.db);
+          refs.slice(i, i + 400).forEach((ref) => batch.delete(ref));
+          await batch.commit();
+        }
+        await writeBackupToCloud(data);
+      }
+      setSelectedId(null);
+      setOpenFolderId('');
+      showToast('バックアップを復元しました');
+    } catch {
+      showToast('復元に失敗しました');
+    }
+  };
+
+  const handleRestoreFile = async (file: File) => {
+    const text = await readFileText(file);
+    const data = parseBackup(text);
+    if (!data) {
+      showToast('バックアップファイルとして読み込めませんでした');
+      return;
+    }
+    setConfirm({
+      title: 'アプリの復元',
+      message: `現在のデータ（エントリー${entries.length}件・フォルダ${folders.length}件）は、バックアップの内容（エントリー${data.entries.length}件・フォルダ${data.folders.length}件）に置き換えられます。よろしいですか？`,
+      confirmLabel: '復元する',
+      onConfirm: () => void applyRestore(data),
+    });
+  };
+
+  const handleImportFile = async (file: File) => {
+    const text = await readFileText(file);
+    const imported = parseImport(text, file.name, category);
+    const siblings = entries.filter((e) => e.category === imported.category);
+    imported.sortOrder =
+      siblings.reduce((max, e) => Math.max(max, e.sortOrder), 0) + 1000;
+    imported.folderId =
+      imported.category === category && openFolderId ? openFolderId : '';
+    try {
+      await createEntryDoc(imported);
+      setCategory(imported.category);
+      setSelectedId(imported.id);
+      setScreen('main');
+      showToast('インポートしました');
+    } catch {
+      showToast('インポートに失敗しました');
+    }
+  };
+
+  // ---------- エントリー操作 ----------
+  const handleCreateEntry = async () => {
+    const siblings = entries.filter(
+      (e) => e.category === category && e.folderId === openFolderId,
+    );
+    const entry = emptyEntry(
+      category,
+      siblings.reduce((max, e) => Math.max(max, e.sortOrder), 0) + 1000,
+    );
+    entry.folderId = openFolderId;
+    const label = CATEGORIES.find((c) => c.key === category)?.label ?? '';
+    entry.title = `新規${label}`;
+    if (category === 'PLOT') {
+      entry.description = CATEGORY_TEMPLATES.PLOT;
+      entry.characters = [blankCharacter()];
+      entry.talkProfiles = [blankTalkProfile()];
+    } else if (category === 'LOREBOOK') {
+      entry.lorebookItems = [
+        { ...blankLorebookItem(), content: CATEGORY_TEMPLATES.LOREBOOK },
+      ];
+    } else if (category === 'PROFILE') {
+      entry.content = CATEGORY_TEMPLATES.PROFILE;
+    } else {
+      entry.content = CATEGORY_TEMPLATES.INTRO;
+      entry.introMessages = parseIntroScript(CATEGORY_TEMPLATES.INTRO, []);
+    }
+    try {
+      await createEntryDoc(entry);
+      setSelectedId(entry.id);
+    } catch {
+      showToast('作成に失敗しました');
+    }
+  };
+
+  const handleDuplicate = async (source: PlotEntry) => {
+    const isShortTitle = source.category === 'LOREBOOK' || source.category === 'PLOT';
+    const suffix = isShortTitle ? '写' : '（コピー）';
+    const clone: PlotEntry = JSON.parse(JSON.stringify(source)) as PlotEntry;
+    clone.id = newDocId();
+    clone.title = `${source.title}${suffix}`.slice(0, 500);
+    clone.createdAtMs = Date.now();
+    clone.updatedAtMs = Date.now();
+    clone.sortOrder =
+      entries
+        .filter((e) => e.category === source.category && e.folderId === source.folderId)
+        .reduce((max, e) => Math.max(max, e.sortOrder), 0) + 1000;
+    // サブモデルのIDも振り直す（メッセージの話者参照を付け替える）
+    const charIdMap = new Map<string, string>();
+    clone.characters = clone.characters.map((c) => {
+      const next = { ...c, id: `ch_${newDocId().slice(0, 12)}` };
+      charIdMap.set(c.id, next.id);
+      return next;
+    });
+    const introCharIdMap = new Map<string, string>();
+    clone.introCharacters = clone.introCharacters.map((c) => {
+      const next = { ...c, id: `ic_${newDocId().slice(0, 12)}` };
+      introCharIdMap.set(c.id, next.id);
+      return next;
+    });
+    const remapMessages = (msgs: PlotEntry['introMessages']) =>
+      msgs.map((m) => ({
+        ...m,
+        id: `sm_${newDocId().slice(0, 12)}`,
+        speakerId:
+          charIdMap.get(m.speakerId) ?? introCharIdMap.get(m.speakerId) ?? m.speakerId,
+      }));
+    clone.lorebookItems = clone.lorebookItems.map((i) => ({
+      ...i,
+      id: `lb_${newDocId().slice(0, 12)}`,
+    }));
+    clone.talkProfiles = clone.talkProfiles.map((t) => ({
+      ...t,
+      id: `tp_${newDocId().slice(0, 12)}`,
+    }));
+    clone.situationExamples = clone.situationExamples.map((ex) => ({
+      id: `se_${newDocId().slice(0, 12)}`,
+      messages: remapMessages(ex.messages),
+    }));
+    clone.plotIntros = clone.plotIntros.map((pi) => ({
+      ...pi,
+      id: `pi_${newDocId().slice(0, 12)}`,
+      messages: remapMessages(pi.messages),
+    }));
+    clone.introMessages = remapMessages(clone.introMessages);
+    try {
+      await createEntryDoc(clone);
+      showToast('複製しました');
+    } catch {
+      showToast('複製に失敗しました');
+    }
+  };
+
+  const handleMoveEntries = async (ids: string[], folderId: string) => {
+    try {
+      for (const id of ids) {
+        const entry = entries.find((e) => e.id === id);
+        if (entry) {
+          await saveEntry({ ...entry, folderId, updatedAtMs: Date.now() });
+        }
+      }
+      showToast('移動しました');
+    } catch {
+      showToast('移動に失敗しました');
+    }
+    setMoveTarget(null);
+    setChecked(new Set());
+    setSelectMode(false);
+  };
+
+  const handleReorder = async (orderedIds: string[]) => {
+    setSort({ field: 'manual', ascending: true });
+    try {
+      for (let i = 0; i < orderedIds.length; i += 1) {
+        const entry = entries.find((e) => e.id === orderedIds[i]);
+        const nextOrder = (i + 1) * 1000;
+        if (entry && entry.sortOrder !== nextOrder) {
+          await saveEntry({ ...entry, sortOrder: nextOrder });
+        }
+      }
+    } catch {
+      showToast('並び替えの保存に失敗しました');
+    }
+  };
+
+  // ---------- フォルダ操作 ----------
+  const openPrompt = (state: PromptState) => {
+    setPrompt(state);
+    setPromptValue(state.initial);
+  };
+
+  const handleCreateFolder = () => {
+    openPrompt({
+      title: 'フォルダを作成',
+      label: 'フォルダ名',
+      initial: '',
+      maxLength: FOLDER_MAX_NAME_LENGTH,
+      onSubmit: (value) => {
+        const name = value.trim().slice(0, FOLDER_MAX_NAME_LENGTH);
+        if (!name) return;
+        const siblings = folders.filter((f) => f.category === category);
+        void saveFolder({
+          id: newDocId(),
+          category,
+          name,
+          sortOrder:
+            siblings.reduce((max, f) => Math.max(max, f.sortOrder), 0) + 1000,
+          createdAtMs: Date.now(),
+          updatedAtMs: Date.now(),
+        }).catch(() => showToast('フォルダの作成に失敗しました'));
+      },
+    });
+  };
+
+  const handleRenameFolder = (folder: PlotFolder) => {
+    openPrompt({
+      title: 'フォルダ名を変更',
+      label: 'フォルダ名',
+      initial: folder.name,
+      maxLength: FOLDER_MAX_NAME_LENGTH,
+      onSubmit: (value) => {
+        const name = value.trim().slice(0, FOLDER_MAX_NAME_LENGTH);
+        if (!name) return;
+        void saveFolder({ ...folder, name, updatedAtMs: Date.now() }).catch(() =>
+          showToast('名前の変更に失敗しました'),
+        );
+      },
+    });
+  };
+
+  const handleUnassignFolder = (folder: PlotFolder) => {
+    setConfirm({
+      title: 'フォルダを解除',
+      message: `フォルダ「${folder.name}」を解除しますか？ 中のエントリーはルートへ戻ります。`,
+      confirmLabel: '解除する',
+      onConfirm: () => {
+        void (async () => {
+          try {
+            const inside = entries.filter((e) => e.folderId === folder.id);
+            for (const entry of inside) {
+              await saveEntry({
+                ...entry,
+                folderId: '',
+                sortOrder: 0,
+                updatedAtMs: Date.now(),
+              });
+            }
+            await deleteFolderDoc(folder.id);
+            if (openFolderId === folder.id) setOpenFolderId('');
+            showToast('フォルダを解除しました');
+          } catch {
+            showToast('フォルダの解除に失敗しました');
+          }
+        })();
+      },
+    });
+  };
+
+  const handleDeleteFolder = (folder: PlotFolder) => {
+    const inside = entries.filter((e) => e.folderId === folder.id);
+    setConfirm({
+      title: 'フォルダを削除',
+      message: `フォルダ「${folder.name}」を中のエントリー${inside.length}件ごと削除しますか？ この操作は取り消せません。`,
+      confirmLabel: '削除する',
+      onConfirm: () => {
+        void (async () => {
+          try {
+            await deleteEntries(inside.map((e) => e.id));
+            await deleteFolderDoc(folder.id);
+            if (openFolderId === folder.id) setOpenFolderId('');
+            if (selectedId && inside.some((e) => e.id === selectedId)) {
+              setSelectedId(null);
+            }
+            showToast('フォルダを削除しました');
+          } catch {
+            showToast('フォルダの削除に失敗しました');
+          }
+        })();
+      },
+    });
+  };
+
+  // ---------- 文字数制限 ----------
+  const applyLimits = async (
+    def: CharLimits,
+    per: Record<string, CharLimits>,
+  ) => {
+    try {
+      if (!user) {
+        await persistGuest({
+          ...guest,
+          defaultCharLimits: def,
+          perEntryCharLimits: per,
+        });
+      } else {
+        await saveCloudLimits(def, per);
+      }
+      showToast('文字数制限を保存しました');
+    } catch {
+      showToast('文字数制限の保存に失敗しました');
+    }
+  };
+
+  // ---------- 一覧の導出 ----------
+  const categoryFolders = useMemo(
+    () =>
+      folders
+        .filter((f) => f.category === category)
+        .sort((a, b) => a.sortOrder - b.sortOrder),
+    [folders, category],
+  );
+  const openFolder = categoryFolders.find((f) => f.id === openFolderId) ?? null;
+  const searching = searchQuery.trim() !== '';
+  const visibleEntries = useMemo(() => {
+    let list = entries.filter((e) => e.category === category);
+    if (searching) {
+      const q = searchQuery.trim().toLowerCase();
+      list = list.filter((e) => entrySearchText(e).includes(q));
+    } else {
+      list = list.filter((e) => e.folderId === openFolderId);
+    }
+    return sortEntries(list, sort);
+  }, [entries, category, searching, searchQuery, openFolderId, sort]);
+
+  const selectedEntry = entries.find((e) => e.id === selectedId) ?? null;
+  const selectedLimits = selectedEntry
+    ? (perEntryLimits[selectedEntry.id] ?? defaultLimits)
+    : defaultLimits;
+
+  const switchCategory = (next: Category) => {
+    setCategory(next);
+    setOpenFolderId('');
+    setChecked(new Set());
+    setSelectMode(false);
+    setSearchQuery('');
+    setPanel(null);
+  };
+
+  const toggleChecked = (id: string) => {
+    setChecked((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const sortLabel = (field: 'name' | 'date'): string => {
+    if (sort.field !== field) return field === 'name' ? '名前' : '日付';
+    if (field === 'name') return sort.ascending ? '名前（昇順）' : '名前（降順）';
+    return sort.ascending ? '日付（昇順）' : '日付（降順）';
+  };
+
+  const handleSortSelect = (field: 'name' | 'date') => {
+    if (sort.field === field) {
+      setSort({ field, ascending: !sort.ascending });
+    } else {
+      setSort({ field, ascending: field === 'name' });
+    }
+  };
+
+  // ---------- 描画 ----------
+  const fileInputs = (
+    <>
+      <input
+        ref={backupInputRef}
+        type="file"
+        accept=".json,application/json"
+        hidden
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = '';
+          if (file) void handleRestoreFile(file);
+        }}
+      />
+      <input
+        ref={importInputRef}
+        type="file"
+        accept=".json,.txt,application/json,text/plain"
+        hidden
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = '';
+          if (file) void handleImportFile(file);
+        }}
+      />
+    </>
+  );
+
+  const dialogs = (
+    <>
+      {migrationPrompt && (
+        <Modal title="ローカルデータの移行" onClose={() => void handleMigration(false)}>
+          <p>
+            この端末にゲストデータ（エントリー{guest.entries.length}件・フォルダ
+            {guest.folders.length}件）があります。ログイン中のアカウントへ移行しますか？
+          </p>
+          <div className="modal-actions">
+            <button type="button" onClick={() => void handleMigration(false)}>
+              移行しない
+            </button>
+            <button
+              type="button"
+              className="primary"
+              onClick={() => void handleMigration(true)}
+            >
+              移行する
+            </button>
+          </div>
+        </Modal>
+      )}
+      {confirm && (
+        <Modal title={confirm.title} onClose={() => setConfirm(null)}>
+          <p>{confirm.message}</p>
+          <div className="modal-actions">
+            <button type="button" onClick={() => setConfirm(null)}>
+              キャンセル
+            </button>
+            <button
+              type="button"
+              className="primary danger"
+              onClick={() => {
+                const action = confirm.onConfirm;
+                setConfirm(null);
+                action();
+              }}
+            >
+              {confirm.confirmLabel}
+            </button>
+          </div>
+        </Modal>
+      )}
+      {prompt && (
+        <Modal title={prompt.title} onClose={() => setPrompt(null)}>
+          <label className="field">
+            <span className="field-label">{prompt.label}</span>
+            <input
+              type="text"
+              value={promptValue}
+              maxLength={prompt.maxLength}
+              autoFocus
+              onChange={(e) => setPromptValue(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && promptValue.trim()) {
+                  const submit = prompt.onSubmit;
+                  setPrompt(null);
+                  submit(promptValue);
+                }
+              }}
+            />
+          </label>
+          <div className="modal-actions">
+            <button type="button" onClick={() => setPrompt(null)}>
+              キャンセル
+            </button>
+            <button
+              type="button"
+              className="primary"
+              disabled={!promptValue.trim()}
+              onClick={() => {
+                const submit = prompt.onSubmit;
+                setPrompt(null);
+                submit(promptValue);
+              }}
+            >
+              OK
+            </button>
+          </div>
+        </Modal>
+      )}
+      {moveTarget && (
+        <Modal title="フォルダへ移動" onClose={() => setMoveTarget(null)}>
+          <div className="move-list">
+            <button type="button" onClick={() => void handleMoveEntries(moveTarget, '')}>
+              ルート（フォルダなし）
+            </button>
+            {categoryFolders.map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => void handleMoveEntries(moveTarget, f.id)}
+              >
+                {f.name}
+              </button>
+            ))}
+            {categoryFolders.length === 0 && (
+              <p className="hint">このカテゴリにはフォルダがありません。</p>
+            )}
+          </div>
+        </Modal>
+      )}
+      {limitsDialog?.kind === 'default' && (
+        <LimitsForm
+          title="文字数制限（デフォルト設定）"
+          initial={defaultLimits}
+          showApplyToPast
+          onClose={() => setLimitsDialog(null)}
+          onSave={(limits, applyToPast) => {
+            setLimitsDialog(null);
+            void applyLimits(limits, applyToPast ? {} : perEntryLimits);
+          }}
+        />
+      )}
+      {limitsDialog?.kind === 'entry' &&
+        (() => {
+          const target = entries.find((e) => e.id === limitsDialog.entryId);
+          if (!target) return null;
+          return (
+            <LimitsForm
+              title="文字数制限（このファイル）"
+              initial={perEntryLimits[target.id] ?? defaultLimits}
+              category={target.category}
+              onClose={() => setLimitsDialog(null)}
+              onResetToDefault={() => {
+                const next = { ...perEntryLimits };
+                delete next[target.id];
+                setLimitsDialog(null);
+                void applyLimits(defaultLimits, next);
+              }}
+              onSave={(limits) => {
+                setLimitsDialog(null);
+                void applyLimits(defaultLimits, {
+                  ...perEntryLimits,
+                  [target.id]: limits,
+                });
+              }}
+            />
+          );
+        })()}
+      {settingsOpen && (
+        <Modal title="設定" onClose={() => setSettingsOpen(false)}>
+          <div className="settings-body">
+            <section>
+              <h3>アカウント</h3>
+              {!firebaseConfigured ? (
+                <p className="hint">
+                  Firebase設定が未完了のため、現在ログインできません。ゲストモードで利用できます。
+                </p>
+              ) : user ? (
+                <>
+                  <p>
+                    ログイン中：{user.displayName ?? user.email ?? 'Googleアカウント'}
+                    <br />
+                    <span className="hint">データは自動で同期されます。</span>
+                  </p>
+                  <button type="button" onClick={() => void handleLogout()}>
+                    ログアウト
+                  </button>
+                </>
+              ) : (
+                <>
+                  <p className="hint">
+                    ゲストモードです。データはこの端末のブラウザにのみ保存されます。
+                  </p>
+                  <button
+                    type="button"
+                    className="primary"
+                    onClick={() => void handleLogin()}
+                  >
+                    Googleにログインして自動バックアップ
+                  </button>
+                </>
+              )}
+            </section>
+            <section>
+              <h3>テーマ</h3>
+              <div className="mode-toggle">
+                {(
+                  [
+                    ['auto', '自動'],
+                    ['light', 'ライト'],
+                    ['dark', 'ダーク'],
+                  ] as [ThemeMode, string][]
+                ).map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    className={theme === value ? 'active' : ''}
+                    onClick={() => setTheme(value)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </section>
+            <section>
+              <h3>文字数制限</h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setSettingsOpen(false);
+                  setLimitsDialog({ kind: 'default' });
+                }}
+              >
+                デフォルト設定を開く
+              </button>
+            </section>
+            <section>
+              <h3>バックアップ・復元・インポート</h3>
+              <div className="button-column">
+                <button type="button" onClick={handleBackupDownload}>
+                  アプリのバックアップ
+                </button>
+                <button type="button" onClick={() => backupInputRef.current?.click()}>
+                  アプリの復元
+                </button>
+                <button type="button" onClick={() => importInputRef.current?.click()}>
+                  エントリーをインポート（JSON / TXT）
+                </button>
+              </div>
+            </section>
+          </div>
+        </Modal>
+      )}
+      {toast && <div className="toast">{toast}</div>}
+    </>
+  );
+
+  if (screen === 'start') {
+    return (
+      <div className="start-screen">
+        {fileInputs}
+        <main className="start-card">
+          <h1>Plot note</h1>
+          <p className="start-subtitle">
+            プロット・設定集・トークプロフィール・イントロを管理
+          </p>
+          <button
+            type="button"
+            className="primary big"
+            onClick={() => setScreen('main')}
+          >
+            編集を開始する
+          </button>
+          <p className="start-note">
+            手動でバックアップしない場合データは端末にのみ保存されます
+          </p>
+          {firebaseConfigured ? (
+            user ? (
+              <p className="hint">
+                ログイン中：{user.displayName ?? user.email ?? 'Googleアカウント'}
+                （自動バックアップ有効）
+              </p>
+            ) : (
+              <button type="button" className="big" onClick={() => void handleLogin()}>
+                Googleにログインして自動バックアップ
+              </button>
+            )
+          ) : (
+            <p className="hint">
+              Firebase設定が未完了のため、現在ログインできません。ゲストモードで利用できます。
+            </p>
+          )}
+          {!authChecked && firebaseConfigured && (
+            <p className="hint">ログイン状態を確認しています…</p>
+          )}
+          <div className="start-footer">
+            <button type="button" onClick={handleBackupDownload}>
+              アプリのバックアップ
+            </button>
+            <button type="button" onClick={() => backupInputRef.current?.click()}>
+              アプリの復元
+            </button>
+          </div>
+        </main>
+        {dialogs}
+      </div>
+    );
+  }
+
+  const categoryLabel =
+    CATEGORIES.find((c) => c.key === category)?.fullTitle ?? category;
+
+  return (
+    <div className="app">
+      {fileInputs}
+      <nav className="tab-nav" aria-label="カテゴリ">
+        {CATEGORIES.map((c) => (
+          <button
+            key={c.key}
+            type="button"
+            className={category === c.key ? 'tab active' : 'tab'}
+            onClick={() => switchCategory(c.key)}
+          >
+            {c.label}
+          </button>
+        ))}
+      </nav>
+
+      <div className={selectedEntry ? 'main-layout has-editor' : 'main-layout'}>
+        <section className="list-pane" aria-label={`${categoryLabel}一覧`}>
+          <header className="list-header">
+            <h1>{openFolder ? openFolder.name : categoryLabel}</h1>
+            <div className="header-actions">
+              <button
+                type="button"
+                className={panel === 'sort' ? 'header-action active' : 'header-action'}
+                onClick={() => setPanel(panel === 'sort' ? null : 'sort')}
+              >
+                <span aria-hidden="true">⇅</span>
+                並び替え
+              </button>
+              <button
+                type="button"
+                className={selectMode ? 'header-action active' : 'header-action'}
+                onClick={() => {
+                  setSelectMode(!selectMode);
+                  setChecked(new Set());
+                }}
+              >
+                <span aria-hidden="true">☑</span>
+                まとめて選択
+              </button>
+              <button
+                type="button"
+                className={panel === 'search' ? 'header-action active' : 'header-action'}
+                onClick={() => setPanel(panel === 'search' ? null : 'search')}
+              >
+                <span aria-hidden="true">⌕</span>
+                検索
+              </button>
+              <button
+                type="button"
+                className="header-action"
+                onClick={() => setSettingsOpen(true)}
+              >
+                <span aria-hidden="true">⚙</span>
+                設定
+              </button>
+            </div>
+          </header>
+
+          {panel === 'sort' && (
+            <div className="expand-panel">
+              <button type="button" onClick={() => handleSortSelect('name')}>
+                {sortLabel('name')}
+              </button>
+              <button type="button" onClick={() => handleSortSelect('date')}>
+                {sortLabel('date')}
+              </button>
+              <p className="hint">
+                同じ項目をもう一度押すと昇順／降順が切り替わります。カードをドラッグすると手動並び替えになります。
+              </p>
+            </div>
+          )}
+          {panel === 'search' && (
+            <div className="expand-panel">
+              <input
+                type="search"
+                value={searchQuery}
+                placeholder={`${categoryLabel}を検索`}
+                autoFocus
+                onChange={(e) => setSearchQuery(e.target.value)}
+              />
+            </div>
+          )}
+
+          {openFolder && !searching && (
+            <button
+              type="button"
+              className="breadcrumb"
+              onClick={() => setOpenFolderId('')}
+            >
+              ← {categoryLabel}（ルートへ戻る）
+            </button>
+          )}
+
+          {selectMode && (
+            <div className="select-bar">
+              <span>{checked.size}件選択中</span>
+              <button
+                type="button"
+                disabled={checked.size === 0}
+                onClick={() => setMoveTarget([...checked])}
+              >
+                一括移動
+              </button>
+              <button
+                type="button"
+                className="danger"
+                disabled={checked.size === 0}
+                onClick={() =>
+                  setConfirm({
+                    title: 'まとめて削除',
+                    message: `選択した${checked.size}件を削除しますか？ この操作は取り消せません。`,
+                    confirmLabel: '削除する',
+                    onConfirm: () => {
+                      void deleteEntries([...checked])
+                        .then(() => {
+                          if (selectedId && checked.has(selectedId)) {
+                            setSelectedId(null);
+                          }
+                          setChecked(new Set());
+                          setSelectMode(false);
+                          showToast('削除しました');
+                        })
+                        .catch(() => showToast('削除に失敗しました'));
+                    },
+                  })
+                }
+              >
+                一括削除
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectMode(false);
+                  setChecked(new Set());
+                }}
+              >
+                キャンセル
+              </button>
+            </div>
+          )}
+
+          <div className="list-scroll">
+            {!openFolder && !searching && categoryFolders.length > 0 && (
+              <div className="folder-list">
+                {categoryFolders.map((folder) => {
+                  const count = entries.filter(
+                    (e) => e.folderId === folder.id,
+                  ).length;
+                  return (
+                    <div className="folder-card" key={folder.id}>
+                      <button
+                        type="button"
+                        className="folder-open"
+                        onClick={() => setOpenFolderId(folder.id)}
+                      >
+                        <span aria-hidden="true">📁</span> {folder.name}
+                        <span className="hint">（{count}件）</span>
+                      </button>
+                      <span className="card-actions">
+                        <button type="button" onClick={() => handleRenameFolder(folder)}>
+                          名前変更
+                        </button>
+                        <button type="button" onClick={() => handleUnassignFolder(folder)}>
+                          解除
+                        </button>
+                        <button
+                          type="button"
+                          className="danger"
+                          onClick={() => handleDeleteFolder(folder)}
+                        >
+                          削除
+                        </button>
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {visibleEntries.length === 0 ? (
+              <p className="empty-message">
+                {searching
+                  ? '検索に一致するエントリーがありません。'
+                  : 'まだエントリーがありません。「新規作成」から追加できます。'}
+              </p>
+            ) : (
+              <ul className="entry-list">
+                {visibleEntries.map((entry) => (
+                  <li
+                    key={entry.id}
+                    className={
+                      entry.id === selectedId ? 'entry-card selected' : 'entry-card'
+                    }
+                    draggable={!selectMode && !searching}
+                    onDragStart={() => setDragId(entry.id)}
+                    onDragEnd={() => setDragId(null)}
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      if (!dragId || dragId === entry.id) return;
+                      const ids = visibleEntries.map((v) => v.id);
+                      const from = ids.indexOf(dragId);
+                      const to = ids.indexOf(entry.id);
+                      if (from < 0 || to < 0) return;
+                      ids.splice(from, 1);
+                      ids.splice(to, 0, dragId);
+                      setDragId(null);
+                      void handleReorder(ids);
+                    }}
+                  >
+                    <div className="entry-main">
+                      {selectMode && (
+                        <input
+                          type="checkbox"
+                          checked={checked.has(entry.id)}
+                          aria-label={`${entry.title}を選択`}
+                          onChange={() => toggleChecked(entry.id)}
+                        />
+                      )}
+                      <button
+                        type="button"
+                        className="entry-open"
+                        onClick={() => {
+                          if (selectMode) toggleChecked(entry.id);
+                          else setSelectedId(entry.id);
+                        }}
+                      >
+                        <span className="entry-title">{entry.title}</span>
+                        <span className="entry-preview">{cardPreviewLine(entry)}</span>
+                        <span className="entry-date">
+                          {entry.updatedAtMs
+                            ? new Date(entry.updatedAtMs).toLocaleString('ja-JP')
+                            : ''}
+                          {searching && entry.folderId
+                            ? ` / ${folders.find((f) => f.id === entry.folderId)?.name ?? ''}`
+                            : ''}
+                        </span>
+                      </button>
+                    </div>
+                    {!selectMode && (
+                      <div className="card-actions">
+                        <button type="button" onClick={() => void handleDuplicate(entry)}>
+                          複製
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            downloadTextFile(
+                              buildSafeFileName(entry, 'json'),
+                              exportEntryJson(entry),
+                            )
+                          }
+                        >
+                          JSON
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            downloadTextFile(
+                              buildSafeFileName(entry, 'txt'),
+                              entryToExportText(entry),
+                              'text/plain',
+                            )
+                          }
+                        >
+                          TXT
+                        </button>
+                        <button type="button" onClick={() => setMoveTarget([entry.id])}>
+                          移動
+                        </button>
+                        <button
+                          type="button"
+                          className="danger"
+                          onClick={() =>
+                            setConfirm({
+                              title: 'エントリーを削除',
+                              message: `「${entry.title}」を削除しますか？ この操作は取り消せません。`,
+                              confirmLabel: '削除する',
+                              onConfirm: () => {
+                                void deleteEntries([entry.id])
+                                  .then(() => {
+                                    if (selectedId === entry.id) setSelectedId(null);
+                                    showToast('削除しました');
+                                  })
+                                  .catch(() => showToast('削除に失敗しました'));
+                              },
+                            })
+                          }
+                        >
+                          削除
+                        </button>
+                      </div>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          <footer className="list-footer">
+            <button
+              type="button"
+              className="primary"
+              onClick={() => void handleCreateEntry()}
+            >
+              ＋ 新規作成
+            </button>
+            <button type="button" onClick={handleCreateFolder}>
+              ＋ フォルダ
+            </button>
+            <button type="button" onClick={() => importInputRef.current?.click()}>
+              インポート
+            </button>
+          </footer>
+        </section>
+
+        <section className="editor-pane" aria-label="編集">
+          {selectedEntry ? (
+            <Editor
+              key={selectedEntry.id}
+              entry={selectedEntry}
+              limits={selectedLimits}
+              onSave={saveEntry}
+              onBack={() => setSelectedId(null)}
+              onOpenEntryLimits={() =>
+                setLimitsDialog({ kind: 'entry', entryId: selectedEntry.id })
+              }
+            />
+          ) : (
+            <div className="editor-placeholder">
+              <p>左の一覧からエントリーを選ぶか、新規作成してください。</p>
+              <p className="hint">
+                {isCloud
+                  ? 'ログイン中：データは自動で同期されます。'
+                  : 'ゲストモード：データはこの端末にのみ保存されます。'}
+              </p>
+            </div>
+          )}
+        </section>
+      </div>
+      {dialogs}
+    </div>
+  );
+}
