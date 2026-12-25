@@ -266,3 +266,24 @@ export const IconSend = ({ size = 20, className }: IconProps) =>
 
 export const IconCheck = ({ size = 20, className }: IconProps) =>
   base(size, className, <path d="M5 12.5l4.5 4.5L19 7.5" />);
+
+export const IconLink = ({ size = 21, className }: IconProps) =>
+  base(size, className, <>
+    <path d="M14 5h5v5M19 5l-7 7" />
+    <path d="M19 13.5V19a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 19V8A1.5 1.5 0 0 1 6.5 6.5H12" />
+  </>);
+
+export const IconList = ({ size = 21, className }: IconProps) =>
+  base(size, className, <>
+    <path d="M9 6h11M9 12h11M9 18h11" />
+    <path d="M4.5 6h.01M4.5 12h.01M4.5 18h.01" strokeWidth="2.6" />
+  </>);
+
+export const IconQuote = ({ size = 21, className }: IconProps) =>
+  base(size, className, <>
+    <path d="M10 6h10M10 12h10M10 18h10" />
+    <path d="m4 9 3 3-3 3" />
+  </>);
+
+export const IconCode = ({ size = 21, className }: IconProps) =>
+  base(size, className, <path d="m8 7-5 5 5 5M16 7l5 5-5 5" />);

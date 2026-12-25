@@ -1638,7 +1638,7 @@ export default function App() {
   return (
     <div className="app">
       {fileInputs}
-      <nav className="tab-nav" aria-label="カテゴリ">
+      <nav className={selectedEntry ? 'tab-nav editor-open' : 'tab-nav'} aria-label="カテゴリ">
         {CATEGORIES.map((c) => (
           <button
             key={c.key}

@@ -46,9 +46,13 @@ import {
   IconCheckCircle,
   IconChevronUp,
   IconClose,
+  IconCode,
   IconCopy,
   IconDotsVertical,
   IconExport,
+  IconLink,
+  IconList,
+  IconQuote,
   IconSave,
   IconSend,
   IconTrash,
@@ -420,6 +424,229 @@ function ChatComposer({
   );
 }
 
+/** 紹介文タブ用: 書式設定メニューの対象テキストエリア */
+interface FormatTarget {
+  el: HTMLTextAreaElement;
+  setValue: (v: string) => void;
+}
+
+type FormatAction =
+  | 'user'
+  | 'bold'
+  | 'strike'
+  | 'italic'
+  | 'link'
+  | 'bullet'
+  | 'quote'
+  | 'code'
+  | 'h1'
+  | 'h2'
+  | 'h3';
+
+function applyFormat(target: FormatTarget, action: FormatAction) {
+  const { el, setValue } = target;
+  const start = el.selectionStart ?? el.value.length;
+  const end = el.selectionEnd ?? start;
+  const value = el.value;
+  const selected = value.slice(start, end);
+  let insert = '';
+  let selStart = start;
+  let selEnd = start;
+  const wrap = (mark: string) => {
+    insert = `${mark}${selected}${mark}`;
+    selStart = start + mark.length;
+    selEnd = selStart + selected.length;
+  };
+  const plain = (text: string) => {
+    insert = text;
+    selStart = start + text.length;
+    selEnd = selStart;
+  };
+  switch (action) {
+    case 'user':
+      plain('{{user}}');
+      break;
+    case 'bold':
+      wrap('**');
+      break;
+    case 'strike':
+      wrap('~~');
+      break;
+    case 'italic':
+      wrap('*');
+      break;
+    case 'code':
+      wrap('`');
+      break;
+    case 'link': {
+      insert = `[${selected}](url)`;
+      selStart = start + selected.length + 3;
+      selEnd = selStart + 3;
+      break;
+    }
+    case 'bullet':
+      plain('- ');
+      break;
+    case 'quote':
+      plain('> ');
+      break;
+    case 'h1':
+      plain('# ');
+      break;
+    case 'h2':
+      plain('## ');
+      break;
+    case 'h3':
+      plain('### ');
+      break;
+  }
+  setValue(value.slice(0, start) + insert + value.slice(end));
+  requestAnimationFrame(() => {
+    el.focus();
+    try {
+      el.setSelectionRange(selStart, selEnd);
+    } catch {
+      /* noop */
+    }
+  });
+}
+
+/** 紹介文タブの大きなテキストエリア（枠なし＋左下コピー＋右下文字数） */
+function IntroTextArea({
+  label,
+  value,
+  minHeight,
+  onChange,
+  onCopy,
+  onFocusTarget,
+  onBlurTarget,
+}: {
+  label: string;
+  value: string;
+  minHeight: number;
+  onChange: (v: string) => void;
+  onCopy: () => void;
+  onFocusTarget: (target: FormatTarget) => void;
+  onBlurTarget: () => void;
+}) {
+  const ref = useRef<HTMLTextAreaElement | null>(null);
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+  return (
+    <div className="intro-textarea-wrap">
+      <textarea
+        ref={ref}
+        className="intro-textarea"
+        style={{ minHeight }}
+        value={value}
+        aria-label={label}
+        onChange={(e) => onChange(e.target.value)}
+        onFocus={() => {
+          if (ref.current) {
+            onFocusTarget({
+              el: ref.current,
+              setValue: (v) => onChangeRef.current(v),
+            });
+          }
+        }}
+        onBlur={onBlurTarget}
+      />
+      <div className="intro-textarea-foot">
+        <button
+          type="button"
+          className="icon-button intro-copy"
+          aria-label={`「${label}」をコピー`}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={onCopy}
+        >
+          <IconCopy size={22} />
+        </button>
+        <span className="intro-char-count">{fmt(value.length)}文字</span>
+      </div>
+    </div>
+  );
+}
+
+/** 画面最下部の書式設定メニュー（横スクロール、キーボード追従） */
+function FormatBar({
+  targetRef,
+  visible,
+}: {
+  targetRef: React.MutableRefObject<FormatTarget | null>;
+  visible: boolean;
+}) {
+  const [bottom, setBottom] = useState(0);
+
+  useEffect(() => {
+    if (!visible) return;
+    const vv = window.visualViewport;
+    const update = () => {
+      if (vv) {
+        setBottom(
+          Math.max(0, window.innerHeight - vv.height - vv.offsetTop),
+        );
+      } else {
+        setBottom(0);
+      }
+    };
+    update();
+    vv?.addEventListener('resize', update);
+    vv?.addEventListener('scroll', update);
+    window.addEventListener('resize', update);
+    return () => {
+      vv?.removeEventListener('resize', update);
+      vv?.removeEventListener('scroll', update);
+      window.removeEventListener('resize', update);
+    };
+  }, [visible]);
+
+  if (!visible) return null;
+
+  const run = (action: FormatAction) => {
+    if (targetRef.current) applyFormat(targetRef.current, action);
+  };
+  const btn = (
+    action: FormatAction,
+    label: string,
+    content: React.ReactNode,
+    className = '',
+  ) => (
+    <button
+      key={action}
+      type="button"
+      className={`format-button ${className}`}
+      aria-label={label}
+      title={label}
+      onMouseDown={(e) => e.preventDefault()}
+      tabIndex={-1}
+      onClick={() => run(action)}
+    >
+      {content}
+    </button>
+  );
+
+  return (
+    <div
+      className="format-bar"
+      style={{ bottom }}
+      role="toolbar"
+      aria-label="書式設定"
+    >
+      {btn('user', '{{user}}を入力', '{{user}}', 'format-user')}
+      {btn('bold', '太字', 'B', 'format-bold')}
+      {btn('strike', '打ち消し線', 'S', 'format-strike')}
+      {btn('italic', '斜体', 'I', 'format-italic')}
+      {btn('link', '埋め込みURL', <IconLink size={21} />)}
+      {btn('bullet', '箇条書き', <IconList size={21} />)}
+      {btn('quote', '引用', <IconQuote size={21} />)}
+      {btn('code', 'インラインコード', <IconCode size={21} />)}
+      {btn('h1', '題名大', '題名大', 'format-heading')}
+      {btn('h2', '題名中', '題名中', 'format-heading')}
+      {btn('h3', '題名小', '題名小', 'format-heading')}
+    </div>
+  );
+}
+
 function Section({
   title,
   children,
@@ -525,6 +752,11 @@ export default function Editor({
   const [tipOpen, setTipOpen] = useState(false);
   const [clearConfirm, setClearConfirm] = useState(false);
   const [loreOpenMap, setLoreOpenMap] = useState<Record<string, boolean>>({});
+  const [introCharOpenMap, setIntroCharOpenMap] = useState<
+    Record<string, boolean>
+  >({});
+  const formatTargetRef = useRef<FormatTarget | null>(null);
+  const [formatBarVisible, setFormatBarVisible] = useState(false);
   const [situationEdit, setSituationEdit] = useState<{
     index: number | null;
     example: SituationExample;
@@ -935,7 +1167,7 @@ export default function Editor({
           </div>
           {plotTab === 'plot' ? (
             <>
-              <div className="total-counter">
+              <div className="total-counter band">
                 <span
                   className={
                     plotTotalChars(draft) > limits.plotTotalMax ? 'over' : ''
@@ -1045,22 +1277,6 @@ export default function Editor({
                       })
                     }
                   >
-                    <label className="check-row">
-                      <input
-                        type="checkbox"
-                        checked={tp.usePlayerName}
-                        onChange={(e) =>
-                          patch({
-                            talkProfiles: draft.talkProfiles.map((t, i) =>
-                              i === idx
-                                ? { ...t, usePlayerName: e.target.checked }
-                                : t,
-                            ),
-                          })
-                        }
-                      />
-                      プレイするユーザーの名前を使用
-                    </label>
                     <Field
                       required
                       label="名前"
@@ -1244,7 +1460,7 @@ export default function Editor({
             </>
           ) : (
             <>
-              <div className="total-counter">
+              <div className="total-counter band">
                 <span
                   className={
                     publicIntroTotalChars(draft) > limits.plotPublicIntroMax
@@ -1252,7 +1468,7 @@ export default function Editor({
                       : ''
                   }
                 >
-                  {fmt(publicIntroTotalChars(draft))}/
+                  {fmt(publicIntroTotalChars(draft))} /
                   {fmt(limits.plotPublicIntroMax)}字
                 </span>
                 <span className="progress-track" aria-hidden="true">
@@ -1264,57 +1480,93 @@ export default function Editor({
                   />
                 </span>
               </div>
-              <Section title="">
-                <div className="form-card">
-                  <Field
-                    label="紹介文"
-                    value={draft.publicIntro}
-                    rows={10}
-                    counterText={`${fmt(draft.publicIntro.length)}文字`}
-                    onCopy={() => copyField('紹介文', draft.publicIntro)}
-                    onChange={(v) => patch({ publicIntro: v })}
-                  />
-                </div>
-              </Section>
-              {draft.characters.length === 0 ? (
-                <p className="hint">
-                  キャラクターが登録されていません。プロットタブから追加できます。
-                </p>
-              ) : (
-                draft.characters.map((ch, idx) => (
-                  <SubCard
-                    key={ch.id}
-                    title={ch.name.trim() || `キャラ${idx + 1}`}
-                    onDelete={() =>
-                      patch({
-                        characters: draft.characters.map((c, i) =>
-                          i === idx ? { ...c, publicIntro: '' } : c,
-                        ),
-                      })
-                    }
+              <div className="form-card public-intro-card">
+                <div className="public-intro-head">
+                  <h2>紹介文</h2>
+                  <button
+                    type="button"
+                    className="icon-button intro-copy"
+                    aria-label="「紹介文」をコピー"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => copyField('紹介文', draft.publicIntro)}
                   >
-                    <Field
-                      label={`${ch.name.trim() || `キャラ${idx + 1}`}の紹介文`}
-                      value={ch.publicIntro}
-                      rows={6}
-                      counterText={`${fmt(ch.publicIntro.length)}文字`}
-                      onCopy={() =>
-                        copyField(
-                          `${ch.name.trim() || `キャラ${idx + 1}`}の紹介文`,
-                          ch.publicIntro,
-                        )
-                      }
-                      onChange={(v) =>
-                        patch({
-                          characters: draft.characters.map((c, i) =>
-                            i === idx ? { ...c, publicIntro: v } : c,
-                          ),
-                        })
-                      }
-                    />
-                  </SubCard>
-                ))
-              )}
+                    <IconCopy size={24} />
+                  </button>
+                </div>
+                <IntroTextArea
+                  label="紹介文"
+                  value={draft.publicIntro}
+                  minHeight={300}
+                  onChange={(v) => patch({ publicIntro: v })}
+                  onCopy={() => copyField('紹介文', draft.publicIntro)}
+                  onFocusTarget={(target) => {
+                    formatTargetRef.current = target;
+                    setFormatBarVisible(true);
+                  }}
+                  onBlurTarget={() => setFormatBarVisible(false)}
+                />
+                {draft.characters.length === 0 ? (
+                  <p className="hint">
+                    キャラクターが登録されていません。プロットタブから追加できます。
+                  </p>
+                ) : (
+                  draft.characters.map((ch, idx) => {
+                    const charLabel = ch.name.trim() || `キャラ${idx + 1}`;
+                    const isOpen = introCharOpenMap[ch.id] ?? true;
+                    return (
+                      <div className="public-intro-char" key={ch.id}>
+                        <div className="public-intro-char-head">
+                          <h3>{charLabel}</h3>
+                          <button
+                            type="button"
+                            className="icon-button"
+                            aria-label={`${charLabel}の紹介文を${isOpen ? '折りたたむ' : '展開する'}`}
+                            aria-expanded={isOpen}
+                            onClick={() =>
+                              setIntroCharOpenMap((m) => ({
+                                ...m,
+                                [ch.id]: !isOpen,
+                              }))
+                            }
+                          >
+                            <IconChevronUp
+                              size={20}
+                              className={isOpen ? '' : 'chev-closed'}
+                            />
+                          </button>
+                        </div>
+                        {isOpen && (
+                          <IntroTextArea
+                            label={`${charLabel}の紹介文`}
+                            value={ch.publicIntro}
+                            minHeight={220}
+                            onChange={(v) =>
+                              patch({
+                                characters: draft.characters.map((c, i) =>
+                                  i === idx ? { ...c, publicIntro: v } : c,
+                                ),
+                              })
+                            }
+                            onCopy={() =>
+                              copyField(`${charLabel}の紹介文`, ch.publicIntro)
+                            }
+                            onFocusTarget={(target) => {
+                              formatTargetRef.current = target;
+                              setFormatBarVisible(true);
+                            }}
+                            onBlurTarget={() => setFormatBarVisible(false)}
+                          />
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+              {formatBarVisible && <div className="format-bar-spacer" />}
+              <FormatBar
+                targetRef={formatTargetRef}
+                visible={formatBarVisible}
+              />
             </>
           )}
         </>

@@ -707,3 +707,73 @@ button.speaker-chip:hover:not(:disabled) { background: var(--surface-variant); }
 
 /* 検索欄のブラウザ標準クリアボタン非表示（アプリ側×と重複するため） */
 input[type="search"]::-webkit-search-cancel-button { display: none; }
+
+/* ---------- 編集画面表示中は下部タブバーを隠す（スマホ幅） ---------- */
+@media (max-width: 899px) {
+  .tab-nav.editor-open { display: none; }
+}
+
+/* ---------- プロット編集タブ（画面幅いっぱいの2分割） ---------- */
+.editor-tabs { gap: 0; margin: 0 -16px; }
+.editor-tab {
+  height: 52px; border: none; border-radius: 0; font-size: 18px;
+  font-weight: 500; color: var(--text);
+}
+.editor-tab.active { background: var(--surface-high); color: var(--text); }
+
+/* ---------- 総文字数カウンタ帯 ---------- */
+.total-counter.band {
+  flex-direction: column; align-items: stretch; gap: 8px;
+  margin: -14px -16px 2px; padding: 10px 16px 12px;
+  background: var(--surface-low); text-align: center;
+}
+.total-counter.band > span:first-child { align-self: center; font-size: 14px; }
+.total-counter.band .progress-track { width: 100%; height: 3px; }
+.total-counter .over { color: var(--danger); font-weight: 700; }
+
+/* ---------- 紹介文タブ ---------- */
+.public-intro-card { gap: 10px; padding: 20px 18px 14px; }
+.public-intro-head { display: flex; align-items: center; gap: 14px; }
+.public-intro-head h2 { margin: 0; font-size: 24px; font-weight: 600; }
+.intro-copy { color: var(--text); padding: 4px; }
+.intro-textarea-wrap { display: flex; flex-direction: column; }
+.intro-textarea {
+  width: 100%; border: none; background: transparent; resize: vertical;
+  padding: 10px 2px; font-size: 16px; line-height: 1.7; color: var(--text);
+}
+.intro-textarea:focus-visible { outline: none; }
+.intro-textarea-foot {
+  display: flex; align-items: center; justify-content: space-between;
+  padding-top: 4px;
+}
+.intro-char-count { color: var(--muted); font-size: 14px; font-variant-numeric: tabular-nums; }
+.public-intro-char { border-top: 2px solid var(--surface-high); padding-top: 14px; margin-top: 6px; }
+.public-intro-char-head {
+  display: flex; align-items: center; justify-content: space-between;
+}
+.public-intro-char-head h3 { margin: 0; font-size: 20px; font-weight: 600; }
+.format-bar-spacer { height: 64px; }
+
+/* ---------- 書式設定メニュー ---------- */
+.format-bar {
+  position: fixed; left: 0; right: 0; z-index: 60;
+  display: flex; align-items: center; gap: 6px;
+  overflow-x: auto; overflow-y: hidden;
+  -webkit-overflow-scrolling: touch; scrollbar-width: none;
+  background: #1c1c22; color: #fff;
+  border-top: 1px solid rgba(255, 255, 255, 0.22);
+  padding: 6px 10px calc(6px + env(safe-area-inset-bottom));
+}
+.format-bar::-webkit-scrollbar { display: none; }
+.format-button {
+  flex: none; min-width: 48px; height: 44px; padding: 0 12px;
+  border: none; background: transparent; color: #fff;
+  font-size: 19px; border-radius: 8px;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.format-button:active { background: rgba(255, 255, 255, 0.16); }
+.format-user { font-size: 16px; font-weight: 600; letter-spacing: -0.02em; }
+.format-bold { font-weight: 800; font-family: Georgia, 'Times New Roman', serif; }
+.format-strike { font-family: Georgia, 'Times New Roman', serif; text-decoration: line-through; }
+.format-italic { font-family: Georgia, 'Times New Roman', serif; font-style: italic; }
+.format-heading { font-size: 16px; font-weight: 600; white-space: nowrap; }
