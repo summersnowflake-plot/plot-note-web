@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   User,
   onAuthStateChanged,
@@ -20,6 +27,7 @@ import {
 import Editor from './Editor';
 import { runBackHandlers } from './back';
 import {
+  IconBack,
   IconBook,
   IconCalendar,
   IconCheckSquare,
@@ -117,6 +125,10 @@ interface ConfirmState {
   cancelLabel?: string;
   onConfirm: () => void;
 }
+
+type ListItem =
+  | { kind: 'folder'; folder: PlotFolder }
+  | { kind: 'entry'; entry: PlotEntry };
 
 interface PromptState {
   title: string;
@@ -244,6 +256,7 @@ export default function App() {
   const [moveTarget, setMoveTarget] = useState<{
     ids: string[];
     fromFolderId: string;
+    selectedFolderId: string | null;
   } | null>(null);
   const [fabOpen, setFabOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
@@ -253,7 +266,6 @@ export default function App() {
   const [exportTarget, setExportTarget] = useState<PlotEntry | null>(null);
   const [toast, setToast] = useState('');
   const [listDrag, setListDrag] = useState<{
-    kind: 'entry' | 'folder';
     from: number;
     over: number;
     dy: number;
@@ -881,9 +893,19 @@ export default function App() {
     const siblings = entries.filter(
       (e) => e.category === category && e.folderId === openFolderId,
     );
+    // トップ階層ではフォルダともsortOrderを共有するため、フォルダ分も見る
+    const folderMax =
+      openFolderId === ''
+        ? folders
+            .filter((f) => f.category === category)
+            .reduce((max, f) => Math.max(max, f.sortOrder), 0)
+        : 0;
     const entry = emptyEntry(
       category,
-      siblings.reduce((max, e) => Math.max(max, e.sortOrder), 0) + 1000,
+      Math.max(
+        siblings.reduce((max, e) => Math.max(max, e.sortOrder), 0),
+        folderMax,
+      ) + 1000,
     );
     entry.folderId = openFolderId;
     entry.title = title.trim();
@@ -911,12 +933,10 @@ export default function App() {
     setCreateOpen(true);
   };
 
-  const handleDuplicate = async (source: PlotEntry) => {
-    const isShortTitle = source.category === 'LOREBOOK' || source.category === 'PLOT';
-    const suffix = isShortTitle ? '写' : '（コピー）';
+  const handleDuplicate = async (source: PlotEntry, title: string) => {
     const clone: PlotEntry = JSON.parse(JSON.stringify(source)) as PlotEntry;
     clone.id = newDocId();
-    clone.title = `${source.title}${suffix}`.slice(0, 500);
+    clone.title = title.trim().slice(0, 500);
     clone.createdAtMs = Date.now();
     clone.updatedAtMs = Date.now();
     clone.sortOrder = source.sortOrder + 1;
@@ -983,28 +1003,23 @@ export default function App() {
     setSelectMode(false);
   };
 
-  const handleReorder = async (orderedIds: string[]) => {
+  // フォルダとファイルを跨いだ並び替え: 一覧全体でsortOrderを振り直す
+  const handleReorderItems = async (ordered: ListItem[]) => {
     setSort({ field: 'manual', ascending: true });
     try {
-      for (let i = 0; i < orderedIds.length; i += 1) {
-        const entry = entries.find((e) => e.id === orderedIds[i]);
+      for (let i = 0; i < ordered.length; i += 1) {
+        const item = ordered[i];
         const nextOrder = (i + 1) * 1000;
-        if (entry && entry.sortOrder !== nextOrder) {
-          await saveEntry({ ...entry, sortOrder: nextOrder });
-        }
-      }
-    } catch {
-      showToast('並び替えの保存に失敗しました');
-    }
-  };
-
-  const handleReorderFolders = async (orderedIds: string[]) => {
-    try {
-      for (let i = 0; i < orderedIds.length; i += 1) {
-        const folder = folders.find((f) => f.id === orderedIds[i]);
-        const nextOrder = (i + 1) * 1000;
-        if (folder && folder.sortOrder !== nextOrder) {
-          await saveFolder({ ...folder, sortOrder: nextOrder });
+        if (item.kind === 'entry') {
+          const entry = entries.find((e) => e.id === item.entry.id);
+          if (entry && entry.sortOrder !== nextOrder) {
+            await saveEntry({ ...entry, sortOrder: nextOrder });
+          }
+        } else {
+          const folder = folders.find((f) => f.id === item.folder.id);
+          if (folder && folder.sortOrder !== nextOrder) {
+            await saveFolder({ ...folder, sortOrder: nextOrder });
+          }
         }
       }
     } catch {
@@ -1013,18 +1028,12 @@ export default function App() {
   };
 
   // 6点トグルでの並び替え（Pointer Events、長押し待ちなし・上下移動のみ）
-  const listDragHandlers = (
-    kind: 'entry' | 'folder',
-    idx: number,
-    ids: string[],
-    onReorder: (orderedIds: string[]) => Promise<void>,
-  ) => ({
+  const listDragHandlers = (idx: number, items: ListItem[]) => ({
     onPointerDown: (e: React.PointerEvent<HTMLElement>) => {
       if (e.button !== undefined && e.button !== 0) return;
       e.preventDefault();
       e.currentTarget.setPointerCapture(e.pointerId);
       setListDrag({
-        kind,
         from: idx,
         over: idx,
         dy: 0,
@@ -1033,17 +1042,16 @@ export default function App() {
       });
     },
     onPointerMove: (e: React.PointerEvent<HTMLElement>) => {
-      if (!listDrag || listDrag.kind !== kind || listDrag.pointerId !== e.pointerId)
-        return;
+      if (!listDrag || listDrag.pointerId !== e.pointerId) return;
       const container = listScrollRef.current;
       let over = listDrag.from;
       if (container) {
         container
-          .querySelectorAll<HTMLElement>(`[data-${kind}-index]`)
+          .querySelectorAll<HTMLElement>('[data-list-index]')
           .forEach((row) => {
             const rect = row.getBoundingClientRect();
             const mid = rect.top + rect.height / 2;
-            const rowIndex = Number(row.dataset[`${kind}Index`]);
+            const rowIndex = Number(row.dataset.listIndex);
             if (e.clientY > mid && rowIndex > over) over = rowIndex;
             if (e.clientY < mid && rowIndex < over) over = rowIndex;
           });
@@ -1056,15 +1064,14 @@ export default function App() {
       setListDrag({ ...listDrag, over, dy: e.clientY - listDrag.startY });
     },
     onPointerUp: (e: React.PointerEvent<HTMLElement>) => {
-      if (!listDrag || listDrag.kind !== kind || listDrag.pointerId !== e.pointerId)
-        return;
+      if (!listDrag || listDrag.pointerId !== e.pointerId) return;
       const { from, over } = listDrag;
       setListDrag(null);
       if (over !== from) {
-        const next = [...ids];
+        const next = [...items];
         const [moved] = next.splice(from, 1);
         next.splice(over, 0, moved);
-        void onReorder(next);
+        void handleReorderItems(next);
       }
     },
     onPointerCancel: () => setListDrag(null),
@@ -1074,6 +1081,27 @@ export default function App() {
   const openPrompt = (state: PromptState) => {
     setPrompt(state);
     setPromptValue(state.initial);
+  };
+
+  // 複製: ファイル名を設定するポップアップ（デフォルト「（元ファイル名）のコピー」）
+  const requestDuplicate = (source: PlotEntry) => {
+    const maxLength = {
+      PLOT: defaultLimits.plotTitleMax,
+      LOREBOOK: defaultLimits.lorebookTitleMax,
+      PROFILE: 120,
+      INTRO: 20,
+    }[source.category];
+    openPrompt({
+      title: '複製',
+      label: 'ファイル名',
+      initial: `${source.title}のコピー`,
+      maxLength,
+      confirmLabel: '複製',
+      onSubmit: (value) => {
+        const name = value.trim();
+        if (name) void handleDuplicate(source, name);
+      },
+    });
   };
 
   const handleCreateFolder = () => {
@@ -1088,12 +1116,19 @@ export default function App() {
         const name = value.trim().slice(0, FOLDER_MAX_NAME_LENGTH);
         if (!name) return;
         const siblings = folders.filter((f) => f.category === category);
+        // トップ階層のファイルともsortOrderを共有するため、ファイル分も見る
+        const entryMin = entries
+          .filter((e) => e.category === category && e.folderId === '')
+          .reduce((min, e) => Math.min(min, e.sortOrder), 0);
         void saveFolder({
           id: newDocId(),
           category,
           name,
           sortOrder:
-            siblings.reduce((min, f) => Math.min(min, f.sortOrder), 0) - 1000,
+            Math.min(
+              siblings.reduce((min, f) => Math.min(min, f.sortOrder), 0),
+              entryMin,
+            ) - 1000,
           createdAtMs: Date.now(),
           updatedAtMs: Date.now(),
         })
@@ -1231,6 +1266,41 @@ export default function App() {
     }
     return sortEntries(list, sort);
   }, [entries, category, searching, searchQuery, openFolderId, sort]);
+
+  // トップ階層ではフォルダとファイルを1つの一覧に混在させる
+  // （六点トグルでフォルダとファイルを跨いだ並び替えができるように）
+  const visibleItems = useMemo<ListItem[]>(() => {
+    if (searching || openFolder) {
+      return visibleEntries.map((entry) => ({ kind: 'entry', entry }));
+    }
+    const items: ListItem[] = [
+      ...categoryFolders.map((folder) => ({ kind: 'folder' as const, folder })),
+      ...visibleEntries.map((entry) => ({ kind: 'entry' as const, entry })),
+    ];
+    const nameOf = (item: ListItem) =>
+      item.kind === 'folder' ? item.folder.name : item.entry.title;
+    const updatedOf = (item: ListItem) =>
+      item.kind === 'folder' ? item.folder.updatedAtMs : item.entry.updatedAtMs;
+    const orderOf = (item: ListItem) =>
+      item.kind === 'folder' ? item.folder.sortOrder : item.entry.sortOrder;
+    items.sort((a, b) => {
+      if (sort.field === 'name') {
+        const cmp = nameOf(a).localeCompare(nameOf(b), 'ja');
+        return sort.ascending ? cmp : -cmp;
+      }
+      if (sort.field === 'date') {
+        return sort.ascending
+          ? updatedOf(a) - updatedOf(b)
+          : updatedOf(b) - updatedOf(a);
+      }
+      return (
+        orderOf(a) - orderOf(b) ||
+        (a.kind === b.kind ? 0 : a.kind === 'folder' ? -1 : 1) ||
+        updatedOf(b) - updatedOf(a)
+      );
+    });
+    return items;
+  }, [searching, openFolder, visibleEntries, categoryFolders, sort]);
 
   const selectedEntry = entries.find((e) => e.id === selectedId) ?? null;
   const selectedLimits = selectedEntry
@@ -1503,8 +1573,15 @@ export default function App() {
           <div className="move-list">
             <button
               type="button"
-              className="move-row"
-              onClick={() => void handleMoveEntries(moveTarget.ids, '')}
+              className={
+                moveTarget.selectedFolderId === ''
+                  ? 'move-row selected'
+                  : 'move-row'
+              }
+              aria-pressed={moveTarget.selectedFolderId === ''}
+              onClick={() =>
+                setMoveTarget({ ...moveTarget, selectedFolderId: '' })
+              }
             >
               <span>未分類（トップ）</span>
               {moveTarget.fromFolderId === '' && (
@@ -1515,8 +1592,15 @@ export default function App() {
               <button
                 key={f.id}
                 type="button"
-                className="move-row"
-                onClick={() => void handleMoveEntries(moveTarget.ids, f.id)}
+                className={
+                  moveTarget.selectedFolderId === f.id
+                    ? 'move-row selected'
+                    : 'move-row'
+                }
+                aria-pressed={moveTarget.selectedFolderId === f.id}
+                onClick={() =>
+                  setMoveTarget({ ...moveTarget, selectedFolderId: f.id })
+                }
               >
                 <IconFolder size={19} className="folder-icon" />
                 <span>{f.name}</span>
@@ -1534,9 +1618,24 @@ export default function App() {
               </p>
             )}
           </div>
-          <div className="modal-actions">
+          <div className="modal-actions move-actions">
             <button type="button" onClick={() => setMoveTarget(null)}>
               キャンセル
+            </button>
+            <button
+              type="button"
+              className="primary"
+              disabled={moveTarget.selectedFolderId === null}
+              onClick={() => {
+                if (moveTarget.selectedFolderId !== null) {
+                  void handleMoveEntries(
+                    moveTarget.ids,
+                    moveTarget.selectedFolderId,
+                  );
+                }
+              }}
+            >
+              確定
             </button>
           </div>
         </Modal>
@@ -1774,6 +1873,246 @@ export default function App() {
     );
   }
 
+  const renderFolderCard = (folder: PlotFolder, idx: number) => {
+  const count = entries.filter(
+    (e) => e.folderId === folder.id,
+  ).length;
+  const menuId = `folder:${folder.id}`;
+  const dragging = listDrag?.from === idx;
+  const over = listDrag?.over === idx && listDrag.from !== idx;
+  return (
+    <li
+      className={`folder-card${dragging ? ' dragging' : ''}${
+        over ? ' drag-over' : ''
+      }`}
+      key={folder.id}
+      data-list-index={idx}
+      style={
+        dragging
+          ? { transform: `translateY(${listDrag.dy}px)` }
+          : undefined
+      }
+    >
+      <span
+        className="drag-handle"
+        role="button"
+        aria-label="ドラッグして並び替え"
+        title="ドラッグして並び替え"
+        {...(selectMode
+          ? {}
+          : listDragHandlers(idx, visibleItems))}
+      >
+        <IconDragDots size={19} />
+      </span>
+      <button
+        type="button"
+        className="folder-open"
+        onClick={() => setOpenFolderId(folder.id)}
+      >
+        <IconFolder size={21} className="folder-icon" />
+        <span className="entry-title">{folder.name}</span>
+        <span className="entry-preview">{count}件</span>
+      </button>
+      {!selectMode && (
+      <div className="card-menu-wrap">
+        <button
+          type="button"
+          className="dots-button"
+          aria-label={`${folder.name}のメニュー`}
+          aria-haspopup="menu"
+          aria-expanded={openMenuId === menuId}
+          onClick={() =>
+            setOpenMenuId(openMenuId === menuId ? null : menuId)
+          }
+        >
+          <IconDotsVertical size={20} />
+        </button>
+        {openMenuId === menuId && (
+          <>
+            <div
+              className="menu-backdrop"
+              onClick={() => setOpenMenuId(null)}
+            />
+            <div className="card-menu" role="menu">
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setOpenMenuId(null);
+                  handleRenameFolder(folder);
+                }}
+              >
+                <IconEdit size={18} /> 名前を変更
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setOpenMenuId(null);
+                  handleUnassignFolder(folder);
+                }}
+              >
+                <IconFolder size={18} /> フォルダを解除
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="danger"
+                onClick={() => {
+                  setOpenMenuId(null);
+                  handleDeleteFolder(folder);
+                }}
+              >
+                <IconTrash size={18} /> 削除
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+      )}
+    </li>
+  );
+  };
+
+  const renderEntryCard = (entry: PlotEntry, idx: number) => {
+  const dragging = listDrag?.from === idx;
+  const over = listDrag?.over === idx && listDrag.from !== idx;
+  return (
+  <li
+    key={entry.id}
+    data-list-index={idx}
+    className={[
+      'entry-card',
+      entry.id === selectedId ? 'selected' : '',
+      selectMode && checked.has(entry.id) ? 'checked' : '',
+      dragging ? 'dragging' : '',
+      over ? 'drag-over' : '',
+    ]
+      .filter(Boolean)
+      .join(' ')}
+    style={
+      dragging
+        ? { transform: `translateY(${listDrag.dy}px)` }
+        : undefined
+    }
+  >
+    <div className="entry-main">
+      {!selectMode && (
+        <span
+          className="drag-handle"
+          role="button"
+          aria-label="ドラッグして並び替え"
+          title="ドラッグして並び替え"
+          {...(searching
+            ? {}
+            : listDragHandlers(idx, visibleItems))}
+        >
+          <IconDragDots size={19} />
+        </span>
+      )}
+      <button
+        type="button"
+        className="entry-open"
+        onClick={() => {
+          if (selectMode) toggleChecked(entry.id);
+          else setSelectedId(entry.id);
+        }}
+      >
+        <span className="entry-title">{entry.title}</span>
+        <span className="entry-preview">
+          {cardPreviewLine(entry)}
+          {searching && entry.folderId
+            ? ` / ${folders.find((f) => f.id === entry.folderId)?.name ?? ''}`
+            : ''}
+        </span>
+      </button>
+      {!selectMode && (
+        <div className="card-menu-wrap">
+          <button
+            type="button"
+            className="dots-button"
+            aria-label={`${entry.title}のメニュー`}
+            aria-haspopup="menu"
+            aria-expanded={openMenuId === entry.id}
+            onClick={() =>
+              setOpenMenuId(
+                openMenuId === entry.id ? null : entry.id,
+              )
+            }
+          >
+            <IconDotsVertical size={20} />
+          </button>
+          {openMenuId === entry.id && (
+            <>
+              <div
+                className="menu-backdrop"
+                onClick={() => setOpenMenuId(null)}
+              />
+              <div className="card-menu" role="menu">
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setOpenMenuId(null);
+                    requestDuplicate(entry);
+                  }}
+                >
+                  <IconCopy size={18} /> 複製
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setOpenMenuId(null);
+                    setMoveTarget({
+                      ids: [entry.id],
+                      fromFolderId: entry.folderId,
+                      selectedFolderId: null,
+                    });
+                  }}
+                >
+                  <IconFolder size={18} /> 移動
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setOpenMenuId(null);
+                    setExportTarget(entry);
+                  }}
+                >
+                  <IconDownload size={18} /> エクスポート
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="danger"
+                  onClick={() => {
+                    setOpenMenuId(null);
+                    requestDeleteEntry(entry);
+                  }}
+                >
+                  <IconTrash size={18} /> 削除
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+      {selectMode && (
+        <input
+          type="checkbox"
+          className="entry-check"
+          checked={checked.has(entry.id)}
+          aria-label={`${entry.title}を選択`}
+          onChange={() => toggleChecked(entry.id)}
+        />
+      )}
+    </div>
+  </li>
+  );
+  };
+
   const categoryLabel =
     CATEGORIES.find((c) => c.key === category)?.fullTitle ?? category;
 
@@ -1805,6 +2144,17 @@ export default function App() {
           <header className="list-header">
             {selectMode ? (
               <>
+                {openFolder && (
+                  <button
+                    type="button"
+                    className="header-action top-return-button"
+                    aria-label="トップへ戻る"
+                    onClick={() => setOpenFolderId('')}
+                  >
+                    <IconBack size={20} />
+                    トップへ
+                  </button>
+                )}
                 <h1 className="select-title">
                   <IconCheckSquare size={22} /> まとめて選択
                 </h1>
@@ -1973,122 +2323,7 @@ export default function App() {
           )}
 
           <div className="list-scroll" ref={listScrollRef}>
-            {!openFolder && !searching && categoryFolders.length > 0 && (
-              <div className="folder-list">
-                {categoryFolders.map((folder, folderIdx) => {
-                  const count = entries.filter(
-                    (e) => e.folderId === folder.id,
-                  ).length;
-                  const menuId = `folder:${folder.id}`;
-                  const folderDragging =
-                    listDrag?.kind === 'folder' && listDrag.from === folderIdx;
-                  const folderOver =
-                    listDrag?.kind === 'folder' &&
-                    listDrag.over === folderIdx &&
-                    listDrag.from !== folderIdx;
-                  return (
-                    <div
-                      className={`folder-card${folderDragging ? ' dragging' : ''}${
-                        folderOver ? ' drag-over' : ''
-                      }`}
-                      key={folder.id}
-                      data-folder-index={folderIdx}
-                      style={
-                        folderDragging
-                          ? { transform: `translateY(${listDrag.dy}px)` }
-                          : undefined
-                      }
-                    >
-                      <span
-                        className="drag-handle"
-                        role="button"
-                        aria-label="ドラッグして並び替え"
-                        title="ドラッグして並び替え"
-                        {...(selectMode
-                          ? {}
-                          : listDragHandlers(
-                              'folder',
-                              folderIdx,
-                              categoryFolders.map((f) => f.id),
-                              handleReorderFolders,
-                            ))}
-                      >
-                        <IconDragDots size={19} />
-                      </span>
-                      <button
-                        type="button"
-                        className="folder-open"
-                        onClick={() => setOpenFolderId(folder.id)}
-                      >
-                        <IconFolder size={21} className="folder-icon" />
-                        <span className="entry-title">{folder.name}</span>
-                        <span className="entry-preview">{count}件</span>
-                      </button>
-                      {!selectMode && (
-                      <div className="card-menu-wrap">
-                        <button
-                          type="button"
-                          className="dots-button"
-                          aria-label={`${folder.name}のメニュー`}
-                          aria-haspopup="menu"
-                          aria-expanded={openMenuId === menuId}
-                          onClick={() =>
-                            setOpenMenuId(openMenuId === menuId ? null : menuId)
-                          }
-                        >
-                          <IconDotsVertical size={20} />
-                        </button>
-                        {openMenuId === menuId && (
-                          <>
-                            <div
-                              className="menu-backdrop"
-                              onClick={() => setOpenMenuId(null)}
-                            />
-                            <div className="card-menu" role="menu">
-                              <button
-                                type="button"
-                                role="menuitem"
-                                onClick={() => {
-                                  setOpenMenuId(null);
-                                  handleRenameFolder(folder);
-                                }}
-                              >
-                                <IconEdit size={18} /> 名前を変更
-                              </button>
-                              <button
-                                type="button"
-                                role="menuitem"
-                                onClick={() => {
-                                  setOpenMenuId(null);
-                                  handleUnassignFolder(folder);
-                                }}
-                              >
-                                <IconFolder size={18} /> フォルダを解除
-                              </button>
-                              <button
-                                type="button"
-                                role="menuitem"
-                                className="danger"
-                                onClick={() => {
-                                  setOpenMenuId(null);
-                                  handleDeleteFolder(folder);
-                                }}
-                              >
-                                <IconTrash size={18} /> 削除
-                              </button>
-                            </div>
-                          </>
-                        )}
-                      </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-            {visibleEntries.length === 0 &&
-            (searching || openFolder || categoryFolders.length === 0) ? (
+            {visibleItems.length === 0 ? (
               searching ? (
                 <div className="empty-state">
                   <span className="empty-badge">
@@ -2131,152 +2366,19 @@ export default function App() {
               )
             ) : (
               <ul className="entry-list">
-                {visibleEntries.map((entry, entryIdx) => {
-                  const entryDragging =
-                    listDrag?.kind === 'entry' && listDrag.from === entryIdx;
-                  const entryOver =
-                    listDrag?.kind === 'entry' &&
-                    listDrag.over === entryIdx &&
-                    listDrag.from !== entryIdx;
-                  return (
-                  <li
-                    key={entry.id}
-                    data-entry-index={entryIdx}
-                    className={[
-                      'entry-card',
-                      entry.id === selectedId ? 'selected' : '',
-                      selectMode && checked.has(entry.id) ? 'checked' : '',
-                      entryDragging ? 'dragging' : '',
-                      entryOver ? 'drag-over' : '',
-                    ]
-                      .filter(Boolean)
-                      .join(' ')}
-                    style={
-                      entryDragging
-                        ? { transform: `translateY(${listDrag.dy}px)` }
-                        : undefined
+                {visibleItems.map((item, idx) => (
+                  <Fragment
+                    key={
+                      item.kind === 'folder'
+                        ? `folder:${item.folder.id}`
+                        : item.entry.id
                     }
                   >
-                    <div className="entry-main">
-                      {!selectMode && (
-                        <span
-                          className="drag-handle"
-                          role="button"
-                          aria-label="ドラッグして並び替え"
-                          title="ドラッグして並び替え"
-                          {...(searching
-                            ? {}
-                            : listDragHandlers(
-                                'entry',
-                                entryIdx,
-                                visibleEntries.map((v) => v.id),
-                                handleReorder,
-                              ))}
-                        >
-                          <IconDragDots size={19} />
-                        </span>
-                      )}
-                      <button
-                        type="button"
-                        className="entry-open"
-                        onClick={() => {
-                          if (selectMode) toggleChecked(entry.id);
-                          else setSelectedId(entry.id);
-                        }}
-                      >
-                        <span className="entry-title">{entry.title}</span>
-                        <span className="entry-preview">
-                          {cardPreviewLine(entry)}
-                          {searching && entry.folderId
-                            ? ` / ${folders.find((f) => f.id === entry.folderId)?.name ?? ''}`
-                            : ''}
-                        </span>
-                      </button>
-                      {!selectMode && (
-                        <div className="card-menu-wrap">
-                          <button
-                            type="button"
-                            className="dots-button"
-                            aria-label={`${entry.title}のメニュー`}
-                            aria-haspopup="menu"
-                            aria-expanded={openMenuId === entry.id}
-                            onClick={() =>
-                              setOpenMenuId(
-                                openMenuId === entry.id ? null : entry.id,
-                              )
-                            }
-                          >
-                            <IconDotsVertical size={20} />
-                          </button>
-                          {openMenuId === entry.id && (
-                            <>
-                              <div
-                                className="menu-backdrop"
-                                onClick={() => setOpenMenuId(null)}
-                              />
-                              <div className="card-menu" role="menu">
-                                <button
-                                  type="button"
-                                  role="menuitem"
-                                  onClick={() => {
-                                    setOpenMenuId(null);
-                                    void handleDuplicate(entry);
-                                  }}
-                                >
-                                  <IconCopy size={18} /> 複製
-                                </button>
-                                <button
-                                  type="button"
-                                  role="menuitem"
-                                  onClick={() => {
-                                    setOpenMenuId(null);
-                                    setMoveTarget({
-                                      ids: [entry.id],
-                                      fromFolderId: entry.folderId,
-                                    });
-                                  }}
-                                >
-                                  <IconFolder size={18} /> 移動
-                                </button>
-                                <button
-                                  type="button"
-                                  role="menuitem"
-                                  onClick={() => {
-                                    setOpenMenuId(null);
-                                    setExportTarget(entry);
-                                  }}
-                                >
-                                  <IconDownload size={18} /> エクスポート
-                                </button>
-                                <button
-                                  type="button"
-                                  role="menuitem"
-                                  className="danger"
-                                  onClick={() => {
-                                    setOpenMenuId(null);
-                                    requestDeleteEntry(entry);
-                                  }}
-                                >
-                                  <IconTrash size={18} /> 削除
-                                </button>
-                              </div>
-                            </>
-                          )}
-                        </div>
-                      )}
-                      {selectMode && (
-                        <input
-                          type="checkbox"
-                          className="entry-check"
-                          checked={checked.has(entry.id)}
-                          aria-label={`${entry.title}を選択`}
-                          onChange={() => toggleChecked(entry.id)}
-                        />
-                      )}
-                    </div>
-                  </li>
-                  );
-                })}
+                    {item.kind === 'folder'
+                      ? renderFolderCard(item.folder, idx)
+                      : renderEntryCard(item.entry, idx)}
+                  </Fragment>
+                ))}
               </ul>
             )}
           </div>
@@ -2288,7 +2390,11 @@ export default function App() {
                 className="batch-move"
                 disabled={checked.size === 0}
                 onClick={() =>
-                  setMoveTarget({ ids: [...checked], fromFolderId: openFolderId })
+                  setMoveTarget({
+                    ids: [...checked],
+                    fromFolderId: openFolderId,
+                    selectedFolderId: null,
+                  })
                 }
               >
                 まとめて移動
