@@ -2197,26 +2197,28 @@ export default function Editor({
         {(!isPlain || isIntro) && (
           <button
             type="button"
-            className="icon-button head-icon accent-icon"
+            className="icon-button head-icon accent-icon head-action"
             aria-label="今すぐ保存"
             title="今すぐ保存"
             onClick={() => void persist(draftRef.current, true)}
           >
             <IconSave size={21} />
+            <span className="head-action-label">保存</span>
           </button>
         )}
         <button
           type="button"
-          className="icon-button head-icon"
+          className="icon-button head-icon head-action"
           aria-label="エクスポート"
           title="エクスポート"
           onClick={() => setExportOpen(true)}
         >
           <IconExport size={21} />
+          <span className="head-action-label">エクスポート</span>
         </button>
         <button
           type="button"
-          className="icon-button head-icon"
+          className="icon-button head-icon head-action"
           aria-label="本文をコピー"
           title="本文をコピー"
           onClick={() => {
@@ -2231,6 +2233,7 @@ export default function Editor({
           }}
         >
           <IconCopy size={20} />
+          <span className="head-action-label">コピー</span>
         </button>
         <div className="card-menu-wrap">
           <button

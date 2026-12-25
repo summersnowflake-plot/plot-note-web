@@ -1721,7 +1721,7 @@ export default function App() {
                           : { display: 'inline-flex' }
                       }
                     >
-                      <IconSortDown size={22} />
+                      <IconSortDown size={20} />
                     </span>
                     並び替え
                   </button>
@@ -1734,7 +1734,7 @@ export default function App() {
                       setFabOpen(false);
                     }}
                   >
-                    <IconCheckSquare size={22} />
+                    <IconCheckSquare size={20} />
                     まとめて選択
                   </button>
                   <button
@@ -1742,7 +1742,7 @@ export default function App() {
                     className={panel === 'search' ? 'header-action active' : 'header-action'}
                     onClick={() => setPanel(panel === 'search' ? null : 'search')}
                   >
-                    <IconSearch size={22} />
+                    <IconSearch size={20} />
                     検索
                   </button>
                   <button
@@ -1750,13 +1750,21 @@ export default function App() {
                     className="header-action"
                     onClick={() => setSettingsOpen(true)}
                   >
-                    <IconGear size={22} />
+                    <IconGear size={20} />
                     設定
                   </button>
                 </div>
               </>
             )}
           </header>
+
+          {category === 'INTRO' && !openFolder && !selectMode && (
+            <p className="intro-tab-note">
+              ユーザーがイントロなしで始める時のメモです。
+              <br />
+              プロットのイントロは「プロット」内に作成ページがあります。
+            </p>
+          )}
 
           {panel === 'sort' && (
             <div className="expand-panel sort-panel">
