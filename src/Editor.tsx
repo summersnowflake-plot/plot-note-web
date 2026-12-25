@@ -821,6 +821,11 @@ const MessageChat = forwardRef<
                       ? 'standalone-speaker-chip active'
                       : 'standalone-speaker-chip'
                   }
+                  ref={(el) => {
+                    if (el && speaker.key === s.key && !editKeepSpeaker) {
+                      el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+                    }
+                  }}
                   onClick={() => setSpeakerKey(s.key)}
                 >
                   {s.role === 'NARRATOR' && (
