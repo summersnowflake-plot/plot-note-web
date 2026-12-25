@@ -1083,14 +1083,42 @@ export default function App() {
     setPromptValue(state.initial);
   };
 
-  // 複製: ファイル名を設定するポップアップ（デフォルト「（元ファイル名）のコピー」）
-  const requestDuplicate = (source: PlotEntry) => {
-    const maxLength = {
+  // ファイル名（題名／メモ）の上限。新規作成時と同じ
+  const entryNameMaxLength = (category: Category) =>
+    ({
       PLOT: defaultLimits.plotTitleMax,
       LOREBOOK: defaultLimits.lorebookTitleMax,
       PROFILE: 120,
       INTRO: 20,
-    }[source.category];
+    })[category];
+
+  // 名前を変更: プロット・設定集は題名、トークプロフィール・イントロは
+  // メモ（一覧に表示する名前）。いずれも title 欄に保持されている
+  const requestRenameEntry = (entry: PlotEntry) => {
+    openPrompt({
+      title: '名前を変更',
+      label: {
+        PLOT: '題名',
+        LOREBOOK: '設定集題名',
+        PROFILE: 'メモ（一覧に表示する名前）',
+        INTRO: 'メモ（一覧に表示する名前）',
+      }[entry.category],
+      initial: entry.title,
+      maxLength: entryNameMaxLength(entry.category),
+      confirmLabel: '変更',
+      onSubmit: (value) => {
+        const name = value.trim();
+        if (!name || name === entry.title) return;
+        void saveEntry({ ...entry, title: name, updatedAtMs: Date.now() })
+          .then(() => showToast('名前を変更しました'))
+          .catch(() => showToast('名前の変更に失敗しました'));
+      },
+    });
+  };
+
+  // 複製: ファイル名を設定するポップアップ（デフォルト「（元ファイル名）のコピー」）
+  const requestDuplicate = (source: PlotEntry) => {
+    const maxLength = entryNameMaxLength(source.category);
     openPrompt({
       title: '複製',
       label: 'ファイル名',
@@ -2049,6 +2077,16 @@ export default function App() {
                 onClick={() => setOpenMenuId(null)}
               />
               <div className="card-menu" role="menu">
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setOpenMenuId(null);
+                    requestRenameEntry(entry);
+                  }}
+                >
+                  <IconEdit size={18} /> 名前を変更
+                </button>
                 <button
                   type="button"
                   role="menuitem"

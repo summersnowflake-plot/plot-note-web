@@ -2655,6 +2655,16 @@ export default function Editor({
   const [script, setScript] = useState('');
   const draftRef = useRef(draft);
   draftRef.current = draft;
+  // 一覧の「名前を変更」等で外部から題名／メモが変わった場合、下書き側で
+  // 題名を編集していないときに限り追随する（古い題名で上書き保存しないため）
+  const prevEntryTitleRef = useRef(entry.title);
+  useEffect(() => {
+    const prev = prevEntryTitleRef.current;
+    prevEntryTitleRef.current = entry.title;
+    if (entry.title !== prev && draftRef.current.title === prev) {
+      setDraft((d) => (d.title === prev ? { ...d, title: entry.title } : d));
+    }
+  }, [entry.title]);
   const firstRender = useRef(true);
   const dirtyRef = useRef(false);
   const timerRef = useRef<number | null>(null);
