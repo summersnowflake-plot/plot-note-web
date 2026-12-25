@@ -996,3 +996,8 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
 .plot-intro-summary-foot {
   display: flex; align-items: center; justify-content: space-between;
 }
+
+/* イントロカード内の文字数は欄内フロー配置（絶対配置の重なり防止） */
+.plot-intro-title-box .char-count,
+.plot-intro-summary-foot .char-count { position: static; }
+.plain-memo-row { position: relative; }
