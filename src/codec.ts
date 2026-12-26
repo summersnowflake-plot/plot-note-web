@@ -15,6 +15,7 @@ import {
   PLOT_MAX_INTROS,
   PLOT_MAX_SITUATION_EXAMPLES,
   PLOT_MAX_TALK_PROFILES,
+  PlotCharacter,
   PlotEntry,
   PlotFolder,
   Role,
@@ -754,6 +755,163 @@ export function parseImport(
     if (parsed) return parsed;
   }
   return parsePlainText(rawText, suggestedFileName, fallbackCategory);
+}
+
+// ---------- キャラクター単体（plotNoteCharacterVersion: 1） ----------
+function characterToJson(ch: PlotCharacter): Obj {
+  return {
+    name: ch.name,
+    shortIntro: ch.shortIntro,
+    detail: ch.detail,
+    publicIntro: ch.publicIntro,
+  };
+}
+
+export function exportCharacterJson(ch: PlotCharacter): string {
+  return JSON.stringify(
+    { plotNoteCharacterVersion: 1, character: characterToJson(ch) },
+    null,
+    2,
+  );
+}
+
+/**
+ * キャラ単体TXT。見出し行で区切るため、そのまま再インポートできる。
+ * 形式:
+ *   【キャラクター】名前
+ *   【簡単な紹介】（ある場合のみ）
+ *   【プロフィール】
+ *   【紹介文】（ある場合のみ）
+ */
+export function characterToExportText(ch: PlotCharacter): string {
+  const lines: string[] = [`【キャラクター】${ch.name.trim()}`];
+  if (ch.shortIntro.trim()) {
+    lines.push('', '【簡単な紹介】', ch.shortIntro.replace(/\s+$/, ''));
+  }
+  lines.push('', '【プロフィール】');
+  if (ch.detail.trim()) lines.push(ch.detail.replace(/\s+$/, ''));
+  if (ch.publicIntro.trim()) {
+    lines.push('', '【紹介文】', ch.publicIntro.replace(/\s+$/, ''));
+  }
+  return lines.join('\n').replace(/\s+$/, '');
+}
+
+export function buildCharacterFileName(
+  ch: PlotCharacter,
+  extension: string,
+  index = 0,
+): string {
+  const base =
+    ch.name.replace(/[\\/:*?"<>|]/g, '_').trim().slice(0, 40) ||
+    `キャラクター${index + 1}`;
+  return `${base}.${extension}`;
+}
+
+function sanitizeCharacter(raw: unknown): PlotCharacter | null {
+  const o = asObj(raw);
+  if (!o) return null;
+  const hasField = ['name', 'shortIntro', 'detail', 'publicIntro'].some(
+    (k) => typeof o[k] === 'string',
+  );
+  if (!hasField) return null;
+  return {
+    id: newCharacterId(),
+    name: str(o.name, 500),
+    shortIntro: str(o.shortIntro),
+    detail: str(o.detail),
+    publicIntro: str(o.publicIntro),
+  };
+}
+
+function charactersFromJson(obj: Obj): PlotCharacter[] | null {
+  if ('plotNoteCharacterVersion' in obj) {
+    if (Array.isArray(obj.characters)) {
+      const list = obj.characters
+        .map(sanitizeCharacter)
+        .filter((c): c is PlotCharacter => c !== null);
+      return list.length > 0 ? list : null;
+    }
+    const single = sanitizeCharacter(obj.character);
+    return single ? [single] : null;
+  }
+  // エントリー全体JSON（現行・旧キー）からは characters を取り込む
+  if ('plotNoteVersion' in obj || 'zetaNoteVersion' in obj) {
+    const list = asArr(obj.characters)
+      .map(sanitizeCharacter)
+      .filter((c): c is PlotCharacter => c !== null);
+    return list.length > 0 ? list : null;
+  }
+  // 全体バックアップからは全エントリーのキャラクターを取り込む
+  if ('appBackupVersion' in obj) {
+    const list: PlotCharacter[] = [];
+    for (const e of asArr(obj.entries)) {
+      const entry = asObj(e);
+      if (!entry) continue;
+      for (const c of asArr(entry.characters)) {
+        const ch = sanitizeCharacter(c);
+        if (ch) list.push(ch);
+      }
+    }
+    return list.length > 0 ? list : null;
+  }
+  return null;
+}
+
+const CHARACTER_TXT_SECTIONS = ['【簡単な紹介】', '【プロフィール】', '【紹介文】'];
+
+function parseCharacterText(rawText: string): PlotCharacter[] | null {
+  const lines = rawText.replace(/\r\n/g, '\n').split('\n');
+  const firstIdx = lines.findIndex((l) => l.trim() !== '');
+  if (firstIdx < 0) return null;
+  const head = lines[firstIdx].trim();
+  if (!head.startsWith('【キャラクター】')) return null;
+  const name = head.slice('【キャラクター】'.length).trim().slice(0, 500);
+  const sections: Record<string, string[]> = {};
+  let current: string | null = null;
+  for (const line of lines.slice(firstIdx + 1)) {
+    const t = line.trim();
+    if (CHARACTER_TXT_SECTIONS.includes(t)) {
+      current = t;
+      sections[current] = sections[current] ?? [];
+    } else if (current) {
+      sections[current].push(line);
+    } else if (t) {
+      // 見出し前の本文はプロフィールとして扱う
+      current = '【プロフィール】';
+      sections[current] = [line];
+    }
+  }
+  const body = (key: string) =>
+    (sections[key] ?? []).join('\n').trim().slice(0, MAX_ENTRY_CONTENT_LENGTH);
+  return [
+    {
+      id: newCharacterId(),
+      name,
+      shortIntro: body('【簡単な紹介】'),
+      detail: body('【プロフィール】'),
+      publicIntro: body('【紹介文】'),
+    },
+  ];
+}
+
+/**
+ * キャラクター単位インポートの読み取り。
+ * キャラ単体JSON／エントリー全体JSON／全体バックアップ／キャラ単体TXTに対応。
+ * 取り込めるキャラクターが無い・形式が不正な場合は null。
+ */
+export function parseCharacterImport(rawText: string): PlotCharacter[] | null {
+  const trimmed = rawText.trimStart();
+  if (trimmed.startsWith('{')) {
+    let obj: Obj | null;
+    try {
+      obj = asObj(JSON.parse(trimmed));
+    } catch {
+      return null;
+    }
+    if (!obj) return null;
+    return charactersFromJson(obj);
+  }
+  return parseCharacterText(rawText);
 }
 
 export function buildSafeFileName(entry: PlotEntry, extension: string): string {

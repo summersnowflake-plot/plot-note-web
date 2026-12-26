@@ -8,11 +8,15 @@ import {
   type ReactNode,
 } from 'react';
 import {
+  buildCharacterFileName,
   buildSafeFileName,
+  characterToExportText,
   effectiveIntroMessages,
   entryToExportText,
+  exportCharacterJson,
   exportEntryJson,
   formatIntroScript,
+  parseCharacterImport,
   parseIntroScript,
 } from './codec';
 import {
@@ -21,6 +25,7 @@ import {
   copyText,
   dragOverIndex,
   downloadTextFile,
+  readFileText,
   shareOrCopy,
   suppressFlushIds,
 } from './components';
@@ -2066,12 +2071,15 @@ function Section({
 function SubCard({
   title,
   onDelete,
+  onExport,
   open,
   onToggle,
   children,
 }: {
   title: string;
   onDelete: () => void;
+  /** 名前の行の端に置くエクスポートボタン（キャラクター用） */
+  onExport?: () => void;
   open?: boolean;
   onToggle?: () => void;
   children: React.ReactNode;
@@ -2091,6 +2099,17 @@ function SubCard({
           <IconChevronUp size={19} className={isOpen ? '' : 'chev-closed'} />
           <strong>{title}</strong>
         </button>
+        {onExport && (
+          <button
+            type="button"
+            className="icon-button sub-card-export"
+            aria-label={`${title}をエクスポート`}
+            title="キャラのみエクスポート"
+            onClick={onExport}
+          >
+            <IconExport size={19} />
+          </button>
+        )}
         <button
           type="button"
           className="icon-button trash-button"
@@ -2576,6 +2595,11 @@ export default function Editor({
   const introKeyboardInset = useKeyboardInset(entry.category === 'INTRO');
   const [menuOpen, setMenuOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  // キャラクター単位インポート／エクスポート
+  const [plotCharAddOpen, setPlotCharAddOpen] = useState(false);
+  const [charPickOpen, setCharPickOpen] = useState(false);
+  const [charExportIndex, setCharExportIndex] = useState<number | null>(null);
+  const charImportInputRef = useRef<HTMLInputElement | null>(null);
   const [clearConfirm, setClearConfirm] = useState(false);
   const [loreOpenMap, setLoreOpenMap] = useState<Record<string, boolean>>({});
   const [loreReorderOpen, setLoreReorderOpen] = useState(false);
@@ -2773,6 +2797,75 @@ export default function Editor({
         buildSafeFileName(current, 'txt'),
         entryToExportText(current),
         'text/plain',
+      );
+    }
+  };
+
+  // --- キャラクター単位エクスポート ---
+  const openCharacterOnlyExport = () => {
+    setExportOpen(false);
+    const chars = draftRef.current.characters;
+    if (chars.length === 0) {
+      onToast('キャラクターが登録されていません');
+      return;
+    }
+    if (chars.length === 1) {
+      setCharExportIndex(0);
+      return;
+    }
+    setCharPickOpen(true);
+  };
+
+  const handleCharacterExportSelect = (format: 'json' | 'txt') => {
+    const idx = charExportIndex;
+    setCharExportIndex(null);
+    if (idx === null) return;
+    const ch = draftRef.current.characters[idx];
+    if (!ch) return;
+    if (format === 'json') {
+      downloadTextFile(
+        buildCharacterFileName(ch, 'json', idx),
+        exportCharacterJson(ch),
+      );
+    } else {
+      downloadTextFile(
+        buildCharacterFileName(ch, 'txt', idx),
+        characterToExportText(ch),
+        'text/plain',
+      );
+    }
+    onToast('キャラクターをエクスポートしました');
+  };
+
+  // --- キャラクター単位インポート ---
+  const handleCharacterImportFile = async (file: File) => {
+    let imported: ReturnType<typeof parseCharacterImport> = null;
+    try {
+      imported = parseCharacterImport(await readFileText(file));
+    } catch {
+      imported = null;
+    }
+    if (!imported || imported.length === 0) {
+      onToast('キャラクターを読み込めませんでした。ファイル形式をご確認ください。');
+      return;
+    }
+    const current = draftRef.current.characters;
+    const capacity = PLOT_MAX_CHARACTERS - current.length;
+    if (capacity <= 0) {
+      onToast(`キャラクターは最大${PLOT_MAX_CHARACTERS}件までです`);
+      return;
+    }
+    const accepted = imported.slice(0, capacity);
+    patch({ characters: [...current, ...accepted] });
+    if (imported.length > accepted.length) {
+      onToast(
+        `キャラクターを${accepted.length}件追加しました（上限のため${imported.length - accepted.length}件は取り込めませんでした）`,
+      );
+    } else {
+      onToast(
+        accepted.length === 1
+          ? 'キャラクターを追加しました'
+          : `キャラクターを${accepted.length}件追加しました`,
       );
     }
   };
@@ -3187,6 +3280,9 @@ export default function Editor({
     if (addCharOpen) { setAddCharOpen(false); return true; }
     if (memoRenameOpen) { setMemoRenameOpen(false); return true; }
     if (clearConfirm) { setClearConfirm(false); return true; }
+    if (charExportIndex !== null) { setCharExportIndex(null); return true; }
+    if (charPickOpen) { setCharPickOpen(false); return true; }
+    if (plotCharAddOpen) { setPlotCharAddOpen(false); return true; }
     if (exportOpen) { setExportOpen(false); return true; }
     if (menuOpen) { setMenuOpen(false); return true; }
     if (situationEdit) { setSituationEdit(null); return true; }
@@ -3414,6 +3510,7 @@ export default function Editor({
                   <SubCard
                     key={ch.id}
                     title={ch.name.trim() || `キャラクター${idx + 1}`}
+                    onExport={() => setCharExportIndex(idx)}
                     onDelete={() =>
                       patch({
                         characters: draft.characters.filter((_, i) => i !== idx),
@@ -3458,9 +3555,7 @@ export default function Editor({
                 <AddBand
                   label={`キャラクター追加 ${draft.characters.length}/${PLOT_MAX_CHARACTERS}`}
                   disabled={draft.characters.length >= PLOT_MAX_CHARACTERS}
-                  onClick={() =>
-                    patch({ characters: [...draft.characters, blankCharacter()] })
-                  }
+                  onClick={() => setPlotCharAddOpen(true)}
                 />
               </Section>
 
@@ -4668,8 +4763,103 @@ export default function Editor({
         <ExportDialog
           onSelect={handleExportSelect}
           onClose={() => setExportOpen(false)}
+          onSelectCharacterOnly={
+            draft.category === 'PLOT' ? openCharacterOnlyExport : undefined
+          }
         />
       )}
+      {charPickOpen && (
+        <Modal
+          title="エクスポートするキャラクターを選択"
+          onClose={() => setCharPickOpen(false)}
+        >
+          <div className="move-list">
+            {draft.characters.map((ch, idx) => (
+              <button
+                key={ch.id}
+                type="button"
+                className="move-row"
+                onClick={() => {
+                  setCharPickOpen(false);
+                  setCharExportIndex(idx);
+                }}
+              >
+                {ch.name.trim() || `キャラクター${idx + 1}`}
+              </button>
+            ))}
+          </div>
+          <div className="modal-actions">
+            <button type="button" onClick={() => setCharPickOpen(false)}>
+              キャンセル
+            </button>
+          </div>
+        </Modal>
+      )}
+      {charExportIndex !== null && draft.characters[charExportIndex] && (
+        <ExportDialog
+          title={`「${draft.characters[charExportIndex].name.trim() || `キャラクター${charExportIndex + 1}`}」をエクスポート`}
+          onSelect={handleCharacterExportSelect}
+          onClose={() => setCharExportIndex(null)}
+        />
+      )}
+      {plotCharAddOpen && (
+        <Modal
+          title="キャラクター追加"
+          onClose={() => setPlotCharAddOpen(false)}
+        >
+          <div className="export-options">
+            <button
+              type="button"
+              onClick={() => {
+                setPlotCharAddOpen(false);
+                charImportInputRef.current?.click();
+              }}
+            >
+              <span className="export-option-title">インポート</span>
+              <span className="export-option-desc">
+                キャラのみエクスポートしたファイル（JSON／TXT）や、プロット全体のJSONからキャラクターを取り込みます。
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setPlotCharAddOpen(false);
+                if (
+                  draftRef.current.characters.length < PLOT_MAX_CHARACTERS
+                ) {
+                  patch({
+                    characters: [
+                      ...draftRef.current.characters,
+                      blankCharacter(),
+                    ],
+                  });
+                }
+              }}
+            >
+              <span className="export-option-title">新規作成</span>
+              <span className="export-option-desc">
+                空のキャラクターを追加します。
+              </span>
+            </button>
+          </div>
+          <div className="modal-actions">
+            <button type="button" onClick={() => setPlotCharAddOpen(false)}>
+              キャンセル
+            </button>
+          </div>
+        </Modal>
+      )}
+      <input
+        ref={charImportInputRef}
+        type="file"
+        accept=".json,.txt,application/json,text/plain"
+        hidden
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = '';
+          if (file) void handleCharacterImportFile(file);
+        }}
+      />
       {clearConfirm && (
         <Modal title="本文をクリアしますか？" onClose={() => setClearConfirm(false)}>
           <p>本文を空にします。この動作は取り消せません。</p>

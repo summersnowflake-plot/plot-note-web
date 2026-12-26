@@ -485,6 +485,7 @@ textarea { resize: vertical; }
 .sub-card-toggle strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chev-closed { transform: rotate(180deg); }
 .trash-button { color: var(--muted); }
+.sub-card-export { color: var(--muted); flex: none; }
 .sub-card-body {
   padding: 16px 18px 18px; display: flex; flex-direction: column; gap: 16px;
 }

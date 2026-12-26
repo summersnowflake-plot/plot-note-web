@@ -308,12 +308,17 @@ export const suppressFlushIds = new Set<string>();
 export function ExportDialog({
   onSelect,
   onClose,
+  onSelectCharacterOnly,
+  title = 'エクスポート形式を選択',
 }: {
   onSelect: (format: 'json' | 'txt') => void;
   onClose: () => void;
+  /** プロット編集用: 「キャラのみエクスポート」への入口 */
+  onSelectCharacterOnly?: () => void;
+  title?: string;
 }) {
   return (
-    <Modal title="エクスポート形式を選択" onClose={onClose}>
+    <Modal title={title} onClose={onClose}>
       <div className="export-options">
         <button type="button" onClick={() => onSelect('json')}>
           <span className="export-option-title">JSON形式（.json）</span>
@@ -327,6 +332,14 @@ export function ExportDialog({
             他のアプリで開けるプレーンテキスト形式です。
           </span>
         </button>
+        {onSelectCharacterOnly && (
+          <button type="button" onClick={onSelectCharacterOnly}>
+            <span className="export-option-title">キャラのみエクスポート</span>
+            <span className="export-option-desc">
+              キャラクター1人分だけを書き出します。「キャラクター追加」のインポートで取り込めます。
+            </span>
+          </button>
+        )}
       </div>
       <div className="modal-actions">
         <button type="button" onClick={onClose}>
