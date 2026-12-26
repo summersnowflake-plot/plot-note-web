@@ -2075,6 +2075,7 @@ function Section({
 /** Android版の項目カード: ヘッダー（^ 題名）＋ゴミ箱、折りたたみ可能 */
 function SubCard({
   title,
+  deleteName,
   onDelete,
   onExport,
   open,
@@ -2082,6 +2083,8 @@ function SubCard({
   children,
 }: {
   title: string;
+  /** 削除確認ダイアログに表示する対象名（省略時は title） */
+  deleteName?: string;
   onDelete: () => void;
   /** 名前の行の端に置くエクスポートボタン（キャラクター用） */
   onExport?: () => void;
@@ -2090,8 +2093,17 @@ function SubCard({
   children: React.ReactNode;
 }) {
   const [localOpen, setLocalOpen] = useState(true);
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const isOpen = open ?? localOpen;
   const toggle = onToggle ?? (() => setLocalOpen(!localOpen));
+  // 戻る操作では削除確認だけを閉じる（削除しない）
+  useEffect(() => {
+    if (!deleteConfirmOpen) return;
+    return registerBackHandler(() => {
+      setDeleteConfirmOpen(false);
+      return true;
+    });
+  }, [deleteConfirmOpen]);
   return (
     <div className="sub-card">
       <div className="sub-card-head">
@@ -2119,12 +2131,35 @@ function SubCard({
           type="button"
           className="icon-button trash-button"
           aria-label={`${title}を削除`}
-          onClick={onDelete}
+          onClick={() => setDeleteConfirmOpen(true)}
         >
           <IconTrash size={19} />
         </button>
       </div>
       {isOpen && <div className="sub-card-body">{children}</div>}
+      {deleteConfirmOpen && (
+        <Modal title="削除しますか？" onClose={() => setDeleteConfirmOpen(false)}>
+          <p>
+            「{deleteName ?? title}」を削除します。
+            この操作は取り消せません。
+          </p>
+          <div className="modal-actions">
+            <button type="button" onClick={() => setDeleteConfirmOpen(false)}>
+              いいえ
+            </button>
+            <button
+              type="button"
+              className="primary danger"
+              onClick={() => {
+                setDeleteConfirmOpen(false);
+                onDelete();
+              }}
+            >
+              はい
+            </button>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }
@@ -2609,6 +2644,12 @@ export default function Editor({
   const [charExportIndex, setCharExportIndex] = useState<number | null>(null);
   const charImportInputRef = useRef<HTMLInputElement | null>(null);
   const [clearConfirm, setClearConfirm] = useState(false);
+  // 状況例／イントロ行のゴミ箱削除確認
+  const [rowDelete, setRowDelete] = useState<{
+    kind: 'situation' | 'intro';
+    index: number;
+    label: string;
+  } | null>(null);
   const [loreOpenMap, setLoreOpenMap] = useState<Record<string, boolean>>({});
   const [loreReorderOpen, setLoreReorderOpen] = useState(false);
   const [plotCharReorderOpen, setPlotCharReorderOpen] = useState(false);
@@ -3376,6 +3417,7 @@ export default function Editor({
     if (editCharsOpen) { setEditCharsOpen(false); setEditingCharId(null); return true; }
     if (addCharOpen) { setAddCharOpen(false); return true; }
     if (memoRenameOpen) { setMemoRenameOpen(false); return true; }
+    if (rowDelete) { setRowDelete(null); return true; }
     if (clearConfirm) { setClearConfirm(false); return true; }
     if (charExportIndex !== null) { setCharExportIndex(null); return true; }
     if (charPickOpen) { setCharPickOpen(false); return true; }
@@ -3813,10 +3855,10 @@ export default function Editor({
                       className="icon-button trash-button"
                       aria-label={`状況例 ${idx + 1}を削除`}
                       onClick={() =>
-                        patch({
-                          situationExamples: draft.situationExamples.filter(
-                            (_, i) => i !== idx,
-                          ),
+                        setRowDelete({
+                          kind: 'situation',
+                          index: idx,
+                          label: `状況例 ${idx + 1}`,
                         })
                       }
                     >
@@ -3892,8 +3934,10 @@ export default function Editor({
                       className="icon-button trash-button"
                       aria-label={`イントロ${idx + 1}を削除`}
                       onClick={() =>
-                        patch({
-                          plotIntros: draft.plotIntros.filter((_, i) => i !== idx),
+                        setRowDelete({
+                          kind: 'intro',
+                          index: idx,
+                          label: intro.title.trim() || `イントロ${idx + 1}`,
                         })
                       }
                     >
@@ -4102,6 +4146,7 @@ export default function Editor({
                       : item.title.trim()
                     : '（無題の項目）'
                 }
+                deleteName={item.title.trim() || '（無題の項目）'}
                 open={loreOpenMap[item.id] ?? true}
                 onToggle={() =>
                   setLoreOpenMap((m) => ({ ...m, [item.id]: !(m[item.id] ?? true) }))
@@ -5044,6 +5089,41 @@ export default function Editor({
           if (file) void handleCharacterImportFile(file);
         }}
       />
+      {rowDelete && (
+        <Modal title="削除しますか？" onClose={() => setRowDelete(null)}>
+          <p>
+            「{rowDelete.label}」を削除します。
+            この操作は取り消せません。
+          </p>
+          <div className="modal-actions">
+            <button type="button" onClick={() => setRowDelete(null)}>
+              いいえ
+            </button>
+            <button
+              type="button"
+              className="primary danger"
+              onClick={() => {
+                if (rowDelete.kind === 'situation') {
+                  patch({
+                    situationExamples: draft.situationExamples.filter(
+                      (_, i) => i !== rowDelete.index,
+                    ),
+                  });
+                } else {
+                  patch({
+                    plotIntros: draft.plotIntros.filter(
+                      (_, i) => i !== rowDelete.index,
+                    ),
+                  });
+                }
+                setRowDelete(null);
+              }}
+            >
+              はい
+            </button>
+          </div>
+        </Modal>
+      )}
       {clearConfirm && (
         <Modal title="本文をクリアしますか？" onClose={() => setClearConfirm(false)}>
           <p>本文を空にします。この動作は取り消せません。</p>
