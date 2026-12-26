@@ -579,24 +579,17 @@ function useVisualViewportFollow(
   }, [ref]);
 }
 
-/** *テキスト* を斜体＋薄字で表示する（表示のみ変換、元テキストは保持） */
+/**
+ * フキダシ内テキストを Markdown 反映して表示する（表示のみ変換、元テキストは保持）。
+ * 紹介文プレビューと同じ CommonMark 準拠パーサ（markdown.ts）を使い、
+ * 斜体は薄字（.bubble-md em）。編集・コピーは元の表記のまま。
+ */
 function renderBubbleText(text: string): ReactNode {
-  const parts: ReactNode[] = [];
-  const re = /\*([^*\n]+(?:\n[^*\n]+)*)\*/g;
-  let last = 0;
-  let match: RegExpExecArray | null;
-  let key = 0;
-  while ((match = re.exec(text)) !== null) {
-    if (match.index > last) parts.push(text.slice(last, match.index));
-    parts.push(
-      <em className="bubble-em" key={key++}>
-        {match[1]}
-      </em>,
-    );
-    last = match.index + match[0].length;
-  }
-  if (last < text.length) parts.push(text.slice(last));
-  return parts.length > 0 ? parts : text;
+  return (
+    <div className="md-body bubble-md">
+      {renderMdBlocks(parseMarkdown(text), 'bubble')}
+    </div>
+  );
 }
 
 interface MessageChatHandle {
@@ -1047,7 +1040,7 @@ const MessageChat = forwardRef<
                       {speakerLabel(m)}
                     </span>
                   )}
-                  <span
+                  <div
                     className="situation-bubble"
                     title="長押しでコピー"
                     {...longPressHandlers(m.text)}
@@ -1060,10 +1053,10 @@ const MessageChat = forwardRef<
                         ≡
                       </span>
                     )}
-                    <span className="situation-bubble-text">
+                    <div className="situation-bubble-text">
                       {renderBubbleText(m.text)}
-                    </span>
-                  </span>
+                    </div>
+                  </div>
                 </span>
                 {!isUser && actions}
               </div>
