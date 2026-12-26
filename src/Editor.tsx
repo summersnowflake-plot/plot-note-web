@@ -53,7 +53,10 @@ import {
   blankPlotIntro,
   blankSituationExample,
   blankTalkProfile,
+  characterFileCharacter,
+  isCharacterFile,
   newDocId,
+  withCharacterFileCharacter,
   parsedKeywords,
 } from './types';
 import {
@@ -124,6 +127,8 @@ export function publicIntroTotalChars(entry: PlotEntry): number {
 }
 
 export function charLimitWarnings(entry: PlotEntry, limits: CharLimits): string[] {
+  // キャラクターファイルは字数制限なし
+  if (isCharacterFile(entry)) return [];
   const warnings: string[] = [];
   const over = (label: string, value: number, max: number) => {
     if (value > max) warnings.push(`${label}が上限を超えています（${value} / ${max}文字）`);
@@ -2561,10 +2566,13 @@ export default function Editor({
   onRequestDelete,
   onToast,
 }: EditorProps) {
-  const [draft, setDraft] = useState<PlotEntry>(() => ({
-    ...entry,
-    introMessages: effectiveIntroMessages(entry),
-  }));
+  const [draft, setDraft] = useState<PlotEntry>(() =>
+    isCharacterFile(entry)
+      ? withCharacterFileCharacter(entry, characterFileCharacter(entry))
+      : { ...entry, introMessages: effectiveIntroMessages(entry) },
+  );
+  const isCharFile = isCharacterFile(draft);
+  const charFileChar = characterFileCharacter(draft);
   const [saveStatus, setSaveStatus] = useState('保存済');
   const [plotTab, setPlotTab] = useState<'plot' | 'publicIntro'>('plot');
   const [introMode, setIntroMode] = useState<'chat' | 'text'>('chat');
@@ -2678,9 +2686,32 @@ export default function Editor({
     const prev = prevEntryTitleRef.current;
     prevEntryTitleRef.current = entry.title;
     if (entry.title !== prev && draftRef.current.title === prev) {
-      setDraft((d) => (d.title === prev ? { ...d, title: entry.title } : d));
+      setDraft((d) => {
+        if (d.title !== prev) return d;
+        return isCharacterFile(d)
+          ? withCharacterFileCharacter(d, {
+              ...characterFileCharacter(d),
+              name: entry.title,
+            })
+          : { ...d, title: entry.title };
+      });
     }
   }, [entry.title]);
+  // 「プロットに複製」等で外部からキャラクターが追加された場合、下書き側で
+  // キャラクターを編集していないときに限り追随する（上書きで消さないため）
+  const prevEntryCharsRef = useRef(JSON.stringify(entry.characters));
+  useEffect(() => {
+    const prev = prevEntryCharsRef.current;
+    const next = JSON.stringify(entry.characters);
+    prevEntryCharsRef.current = next;
+    if (next !== prev && JSON.stringify(draftRef.current.characters) === prev) {
+      setDraft((d) =>
+        JSON.stringify(d.characters) === prev
+          ? { ...d, characters: entry.characters }
+          : d,
+      );
+    }
+  }, [entry.characters]);
   const firstRender = useRef(true);
   const dirtyRef = useRef(false);
   const timerRef = useRef<number | null>(null);
@@ -2703,6 +2734,14 @@ export default function Editor({
         toSave.introMessages.length > 0
           ? formatIntroScript(toSave.introMessages, toSave.introCharacters)
           : '';
+    }
+    if (isCharacterFile(toSave)) {
+      const synced = withCharacterFileCharacter(
+        toSave,
+        characterFileCharacter(toSave),
+      );
+      Object.assign(toSave, synced);
+      toSave.title = synced.title.trim() || '（無題）';
     }
     if (toSave.category === 'LOREBOOK') {
       toSave.subtitle = toSave.description.slice(0, 500);
@@ -2760,6 +2799,12 @@ export default function Editor({
 
   const patch = (p: Partial<PlotEntry>) => setDraft((d) => ({ ...d, ...p }));
 
+  // キャラクターファイル: 名前／紹介の変更をエントリー各欄へ同期する
+  const patchCharacterFile = (p: Partial<ReturnType<typeof characterFileCharacter>>) =>
+    setDraft((d) =>
+      withCharacterFileCharacter(d, { ...characterFileCharacter(d), ...p }),
+    );
+
   // 状況例・プロット内イントロ: 行左端の6点トグルで直接並び替え
   // （イントロは同じ plotIntros 配列を参照するため、編集画面のチップ順にも連動する）
   const situationDrag = useListDrag((from, over) =>
@@ -2772,8 +2817,11 @@ export default function Editor({
     setDraft((d) => ({ ...d, plotIntros: moveItem(d.plotIntros, from, over) })),
   );
 
-  const meta = CATEGORY_META[draft.category];
-  const isPlain = draft.category === 'PROFILE' || draft.category === 'INTRO';
+  const meta = isCharFile
+    ? { color: CATEGORY_META.PLOT.color, title: 'キャラクター' }
+    : CATEGORY_META[draft.category];
+  const isPlain =
+    draft.category === 'PROFILE' || draft.category === 'INTRO' || isCharFile;
   const isIntro = draft.category === 'INTRO';
 
   const copyField = (label: string, value: string) => {
@@ -2790,6 +2838,20 @@ export default function Editor({
   const handleExportSelect = (format: 'json' | 'txt') => {
     setExportOpen(false);
     const current = draftRef.current;
+    if (isCharacterFile(current)) {
+      const ch = characterFileCharacter(current);
+      if (format === 'json') {
+        downloadTextFile(buildCharacterFileName(ch, 'json'), exportCharacterJson(ch));
+      } else {
+        downloadTextFile(
+          buildCharacterFileName(ch, 'txt'),
+          characterToExportText(ch),
+          'text/plain',
+        );
+      }
+      onToast('キャラクターをエクスポートしました');
+      return;
+    }
     if (format === 'json') {
       downloadTextFile(buildSafeFileName(current, 'json'), exportEntryJson(current));
     } else {
@@ -2870,8 +2932,9 @@ export default function Editor({
     }
   };
 
-  const plainBodyText =
-    draft.category === 'PROFILE'
+  const plainBodyText = isCharFile
+    ? charFileChar.detail
+    : draft.category === 'PROFILE'
       ? draft.content
       : introMode === 'text'
         ? script
@@ -2915,10 +2978,16 @@ export default function Editor({
     if (!target || !target.el.isConnected) {
       target = null;
       // トークプロフィールは本文欄が挿入先（未選択なら本文の最初へ）
-      if (draft.category === 'PROFILE' && plainBodyRef.current) {
+      if (
+        (draft.category === 'PROFILE' || isCharFile) &&
+        plainBodyRef.current
+      ) {
         target = {
           el: plainBodyRef.current,
-          setValue: (v) => patch({ content: v }),
+          setValue: (v) =>
+            isCharFile
+              ? patchCharacterFile({ detail: v })
+              : patch({ content: v }),
         };
         insertAtStart = true;
       }
@@ -2965,15 +3034,17 @@ export default function Editor({
   };
 
   const clearBody = () => {
-    if (draft.category === 'PROFILE') patch({ content: '' });
+    if (isCharFile) patchCharacterFile({ detail: '' });
+    else if (draft.category === 'PROFILE') patch({ content: '' });
     else if (draft.category === 'INTRO') {
       patch({ introMessages: [], content: '' });
       setScript('');
     }
   };
 
-  const bodyEmpty =
-    draft.category === 'PROFILE'
+  const bodyEmpty = isCharFile
+    ? charFileChar.detail.trim() === ''
+    : draft.category === 'PROFILE'
       ? draft.content.trim() === ''
       : draft.introMessages.length === 0;
 
@@ -2999,6 +3070,32 @@ export default function Editor({
         onRequestDelete(draftRef.current);
       },
     };
+    if (isCharFile) {
+      return [
+        {
+          label: '名前を変更',
+          action: () => {
+            setMemoInput(characterFileCharacter(draftRef.current).name);
+            setMemoRenameOpen(true);
+          },
+        },
+        { label: 'テンプレートを挿入', action: () => void openTemplates() },
+        {
+          label: 'タイトルごとコピー',
+          action: () =>
+            void copyText(exportText()).then((ok) =>
+              onToast(ok ? '全体をコピーしました' : 'コピーできませんでした'),
+            ),
+        },
+        share,
+        {
+          label: '本文をクリア',
+          disabled: bodyEmpty,
+          action: () => setClearConfirm(true),
+        },
+        deleteItem,
+      ];
+    }
     if (draft.category === 'PLOT') {
       return [
         { label: 'テンプレートを挿入', action: () => void openTemplates() },
@@ -3405,7 +3502,7 @@ export default function Editor({
         </div>
       )}
 
-      {draft.category === 'PLOT' && (
+      {draft.category === 'PLOT' && !isCharFile && (
         <>
           <div
             className={
@@ -4097,6 +4194,90 @@ export default function Editor({
         </>
       )}
 
+      {isCharFile && (
+        <div className="plain-editor character-file-editor">
+          <div className="plain-memo-row character-file-label-row">
+            <label className="plain-memo-label" htmlFor="character-file-name">
+              名前
+            </label>
+            <button
+              type="button"
+              className="icon-button field-copy"
+              aria-label="「名前」をコピー"
+              onClick={() => copyField('名前', charFileChar.name)}
+            >
+              <IconCopy size={17} />
+            </button>
+          </div>
+          <input
+            id="character-file-name"
+            type="text"
+            className="plain-title"
+            value={charFileChar.name}
+            placeholder="キャラクター名"
+            {...compositionHandlers()}
+            onChange={(e) => patchCharacterFile({ name: e.target.value })}
+            onFocus={(e) => {
+              const el = e.currentTarget;
+              templateTargetRef.current = {
+                el,
+                setValue: (v) => patchCharacterFile({ name: v }),
+              };
+            }}
+          />
+          <div className="plain-memo-row character-file-label-row">
+            <label className="plain-memo-label" htmlFor="character-file-intro">
+              紹介
+            </label>
+            <button
+              type="button"
+              className="icon-button field-copy"
+              aria-label="「紹介」をコピー"
+              onClick={() => copyField('紹介', charFileChar.detail)}
+            >
+              <IconCopy size={17} />
+            </button>
+          </div>
+          <textarea
+            id="character-file-intro"
+            ref={plainBodyRef}
+            className="plain-body"
+            value={charFileChar.detail}
+            placeholder="キャラクターのプロフィールを入力"
+            aria-label="紹介"
+            {...compositionHandlers()}
+            onChange={(e) => patchCharacterFile({ detail: e.target.value })}
+            onFocus={(e) => {
+              const el = e.currentTarget;
+              templateTargetRef.current = {
+                el,
+                setValue: (v) => patchCharacterFile({ detail: v }),
+              };
+            }}
+          />
+          <div className="plain-bottom-bar">
+            <span>
+              {fmt(charFileChar.detail.length)}字（
+              {charFileChar.detail === ''
+                ? 0
+                : charFileChar.detail.split('\n').length}
+              行）
+            </span>
+            <span className="spacer" />
+            <button
+              type="button"
+              className="icon-button cat-save-button"
+              style={{ color: meta.color }}
+              aria-label="今すぐ保存"
+              title="今すぐ保存"
+              onClick={() => void persist(draftRef.current, true)}
+            >
+              <IconSave size={21} />
+            </button>
+          </div>
+        </div>
+      )}
+
       {draft.category === 'PROFILE' && (
         <div className="plain-editor">
           <div className="plain-memo-row">
@@ -4522,9 +4703,9 @@ export default function Editor({
       )}
 
       {memoRenameOpen && (
-        <Modal title="メモ名を変更" onClose={() => setMemoRenameOpen(false)}>
+        <Modal title={isCharFile ? '名前を変更' : 'メモ名を変更'} onClose={() => setMemoRenameOpen(false)}>
           <label className="dialog-field">
-            <span>メモ（一覧に表示する名前）</span>
+            <span>{isCharFile ? '名前' : 'メモ（一覧に表示する名前）'}</span>
             <input
               type="text"
               value={memoInput}
@@ -4542,7 +4723,8 @@ export default function Editor({
               className="primary"
               disabled={!memoInput.trim()}
               onClick={() => {
-                patch({ title: memoInput.trim() });
+                if (isCharFile) patchCharacterFile({ name: memoInput.trim() });
+                else patch({ title: memoInput.trim() });
                 setMemoRenameOpen(false);
               }}
             >
@@ -4764,7 +4946,9 @@ export default function Editor({
           onSelect={handleExportSelect}
           onClose={() => setExportOpen(false)}
           onSelectCharacterOnly={
-            draft.category === 'PLOT' ? openCharacterOnlyExport : undefined
+            draft.category === 'PLOT' && !isCharFile
+              ? openCharacterOnlyExport
+              : undefined
           }
         />
       )}

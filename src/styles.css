@@ -1442,3 +1442,22 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
   color: var(--muted); font-size: 12.5px; pointer-events: none;
   font-variant-numeric: tabular-nums;
 }
+
+/* キャラクターファイル（一覧カード・編集） */
+.character-file-main {
+  display: flex; align-items: center; gap: 10px; min-width: 0; max-width: 100%;
+}
+.character-file-icon {
+  flex: none; display: inline-flex; align-items: center; justify-content: center;
+  width: 38px; height: 38px; border-radius: 50%;
+  color: var(--cat);
+  background: color-mix(in srgb, var(--cat) 16%, transparent);
+}
+.entry-texts {
+  display: flex; flex-direction: column; gap: 2px; min-width: 0;
+}
+.character-file-label-row {
+  display: flex; align-items: center; justify-content: space-between;
+  margin-top: 10px;
+}
+.character-file-editor .plain-body { min-height: 240px; }

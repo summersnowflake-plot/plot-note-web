@@ -278,6 +278,60 @@ export const blankIntroCharacter = (name = ''): IntroCharacter => ({
   name,
 });
 
+/**
+ * キャラクターファイルの識別子。
+ * 新カテゴリを作るとFirestoreの許可キー／Android版のカテゴリ判定を壊す恐れが
+ * あるため、既存カテゴリ PLOT のエントリーとして保存し、memo 欄のこの値で
+ * 識別する。名前は title、紹介は characters[0].detail（content/descriptionにも
+ * 同期）として保持するため、Android版では「キャラクター1人が登録された
+ * プロット」として表示される（memoに識別子が見える）。
+ */
+export const CHARACTER_FILE_MEMO_MARKER = 'plotnote:character-file:v1';
+
+export function isCharacterFile(entry: PlotEntry): boolean {
+  return entry.category === 'PLOT' && entry.memo.trim() === CHARACTER_FILE_MEMO_MARKER;
+}
+
+/** キャラクターファイルが保持するキャラクター（無ければ題名・本文から合成） */
+export function characterFileCharacter(entry: PlotEntry): PlotCharacter {
+  const ch = entry.characters[0];
+  if (ch) return ch;
+  return {
+    id: newCharacterId(),
+    name: entry.title,
+    shortIntro: entry.subtitle,
+    detail: entry.content || entry.description,
+    publicIntro: entry.publicIntro,
+  };
+}
+
+/** キャラクター内容をエントリー各欄へ同期したコピーを返す */
+export function withCharacterFileCharacter(
+  entry: PlotEntry,
+  character: PlotCharacter,
+): PlotEntry {
+  return {
+    ...entry,
+    title: character.name,
+    subtitle: character.shortIntro.slice(0, 500),
+    description: character.detail,
+    content: character.detail,
+    publicIntro: character.publicIntro,
+    memo: CHARACTER_FILE_MEMO_MARKER,
+    characters: [character],
+  };
+}
+
+export function makeCharacterFileEntry(
+  character: PlotCharacter,
+  sortOrder = 0,
+  folderId = '',
+): PlotEntry {
+  const entry = emptyEntry('PLOT', sortOrder);
+  entry.folderId = folderId;
+  return withCharacterFileCharacter(entry, character);
+}
+
 export function emptyEntry(category: Category, sortOrder = 0): PlotEntry {
   const now = Date.now();
   return {
@@ -377,6 +431,10 @@ function firstNonBlankLine(text: string): string {
 
 /** 一覧カードの2行目プレビュー（PlotEntry.cardPreviewLine 相当） */
 export function cardPreviewLine(entry: PlotEntry): string {
+  if (isCharacterFile(entry)) {
+    const ch = characterFileCharacter(entry);
+    return firstNonBlankLine(ch.detail) || '紹介未入力';
+  }
   switch (entry.category) {
     case 'PLOT': {
       const joined = entry.characters

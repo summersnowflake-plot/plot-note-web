@@ -77,6 +77,7 @@ import {
   exportBackupJson,
   exportEntryJson,
   parseBackup,
+  parseCharacterFileImport,
   parseImport,
   remapBackupIds,
   sanitizeEntry,
@@ -106,7 +107,12 @@ import {
   blankTalkProfile,
   cardPreviewLine,
   emptyEntry,
+  characterFileCharacter,
+  isCharacterFile,
   isValidDocId,
+  makeCharacterFileEntry,
+  newCharacterId,
+  withCharacterFileCharacter,
   newDocId,
   normalizeCharLimits,
 } from './types';
@@ -265,6 +271,7 @@ export default function App() {
   const [createSubtitle, setCreateSubtitle] = useState('');
   const [createError, setCreateError] = useState(false);
   const [exportTarget, setExportTarget] = useState<PlotEntry | null>(null);
+  const [copyToPlotTarget, setCopyToPlotTarget] = useState<PlotEntry | null>(null);
   const [toast, setToast] = useState('');
   const [listDrag, setListDrag] = useState<{
     from: number;
@@ -336,6 +343,7 @@ export default function App() {
     if (prompt) { setPrompt(null); return true; }
     if (moveTarget) { setMoveTarget(null); return true; }
     if (exportTarget) { setExportTarget(null); return true; }
+    if (copyToPlotTarget) { setCopyToPlotTarget(null); return true; }
     if (limitsDialog) { setLimitsDialog(null); return true; }
     if (settingsOpen) { setSettingsOpen(false); return true; }
     if (createOpen) { setCreateOpen(false); return true; }
@@ -872,6 +880,51 @@ export default function App() {
 
   const handleImportFile = async (file: File) => {
     const text = await readFileText(file);
+    // プロットタブでキャラ単体ファイルを選んだ場合はキャラクターファイルとして追加
+    if (category === 'PLOT') {
+      const chars = parseCharacterFileImport(text);
+      if (chars && chars.length > 0) {
+        try {
+          const siblings = entries.filter(
+            (e) => e.category === 'PLOT' && e.folderId === openFolderId,
+          );
+          let order =
+            Math.max(
+              siblings.reduce((max, e) => Math.max(max, e.sortOrder), 0),
+              openFolderId === ''
+                ? folders
+                    .filter((f) => f.category === 'PLOT')
+                    .reduce((max, f) => Math.max(max, f.sortOrder), 0)
+                : 0,
+            ) + 1000;
+          const created = chars.map((ch) => {
+            const entry = makeCharacterFileEntry(ch, order, openFolderId);
+            order += 1000;
+            return entry;
+          });
+          const firstId = created[0].id;
+          if (!user) {
+            // ゲストは一括で保存する（1件ずつだと古い状態で上書きされる）
+            await persistGuest({
+              ...guest,
+              entries: [...guest.entries, ...created],
+            });
+          } else {
+            for (const entry of created) await createEntryDoc(entry);
+          }
+          setSelectedId(firstId);
+          setScreen('main');
+          showToast(
+            chars.length === 1
+              ? 'キャラクターファイルをインポートしました'
+              : `キャラクターファイルを${chars.length}件インポートしました`,
+          );
+        } catch {
+          showToast('インポートに失敗しました');
+        }
+        return;
+      }
+    }
     const imported = parseImport(text, file.name, category);
     const siblings = entries.filter((e) => e.category === imported.category);
     imported.sortOrder =
@@ -927,6 +980,53 @@ export default function App() {
     }
   };
 
+  // 「キャラを追加」: キャラクターファイルを新規作成してエディタを開く
+  const handleCreateCharacterFile = async () => {
+    const siblings = entries.filter(
+      (e) => e.category === 'PLOT' && e.folderId === openFolderId,
+    );
+    const folderMax =
+      openFolderId === ''
+        ? folders
+            .filter((f) => f.category === 'PLOT')
+            .reduce((max, f) => Math.max(max, f.sortOrder), 0)
+        : 0;
+    const entry = makeCharacterFileEntry(
+      blankCharacter('新しいキャラクター'),
+      Math.max(
+        siblings.reduce((max, e) => Math.max(max, e.sortOrder), 0),
+        folderMax,
+      ) + 1000,
+      openFolderId,
+    );
+    try {
+      await createEntryDoc(entry);
+      setSelectedId(entry.id);
+    } catch {
+      showToast('作成に失敗しました');
+    }
+  };
+
+  // キャラクターファイルをプロットへ複製（元ファイルは残る）
+  const handleCopyCharacterToPlot = async (source: PlotEntry, target: PlotEntry) => {
+    if (target.characters.length >= 10) {
+      showToast('キャラクターの上限を超えています');
+      return;
+    }
+    const ch = characterFileCharacter(source);
+    try {
+      await saveEntry({
+        ...target,
+        characters: [...target.characters, { ...ch, id: newCharacterId() }],
+        updatedAtMs: Date.now(),
+      });
+      setCopyToPlotTarget(null);
+      showToast(`「${target.title}」にキャラクターを複製しました`);
+    } catch {
+      showToast('複製に失敗しました');
+    }
+  };
+
   const openCreateDialog = () => {
     setCreateTitle('');
     setCreateSubtitle('');
@@ -938,6 +1038,9 @@ export default function App() {
     const clone: PlotEntry = JSON.parse(JSON.stringify(source)) as PlotEntry;
     clone.id = newDocId();
     clone.title = title.trim().slice(0, 500);
+    if (isCharacterFile(clone) && clone.characters[0]) {
+      clone.characters[0] = { ...clone.characters[0], name: clone.title };
+    }
     clone.createdAtMs = Date.now();
     clone.updatedAtMs = Date.now();
     clone.sortOrder = source.sortOrder + 1;
@@ -1082,32 +1185,40 @@ export default function App() {
   };
 
   // ファイル名（題名／メモ）の上限。新規作成時と同じ
-  const entryNameMaxLength = (category: Category) =>
-    ({
-      PLOT: defaultLimits.plotTitleMax,
-      LOREBOOK: defaultLimits.lorebookTitleMax,
-      PROFILE: 120,
-      INTRO: 20,
-    })[category];
+  const entryNameMaxLength = (category: Category, entry?: PlotEntry) =>
+    entry && isCharacterFile(entry)
+      ? 120
+      : ({
+          PLOT: defaultLimits.plotTitleMax,
+          LOREBOOK: defaultLimits.lorebookTitleMax,
+          PROFILE: 120,
+          INTRO: 20,
+        })[category];
 
   // 名前を変更: プロット・設定集は題名、トークプロフィール・イントロは
   // メモ（一覧に表示する名前）。いずれも title 欄に保持されている
   const requestRenameEntry = (entry: PlotEntry) => {
     openPrompt({
       title: '名前を変更',
-      label: {
+      label: isCharacterFile(entry) ? '名前' : {
         PLOT: '題名',
         LOREBOOK: '設定集題名',
         PROFILE: 'メモ（一覧に表示する名前）',
         INTRO: 'メモ（一覧に表示する名前）',
       }[entry.category],
       initial: entry.title,
-      maxLength: entryNameMaxLength(entry.category),
+      maxLength: entryNameMaxLength(entry.category, entry),
       confirmLabel: '変更',
       onSubmit: (value) => {
         const name = value.trim();
         if (!name || name === entry.title) return;
-        void saveEntry({ ...entry, title: name, updatedAtMs: Date.now() })
+        const next = isCharacterFile(entry)
+          ? withCharacterFileCharacter(entry, {
+              ...characterFileCharacter(entry),
+              name,
+            })
+          : { ...entry, title: name };
+        void saveEntry({ ...next, updatedAtMs: Date.now() })
           .then(() => showToast('名前を変更しました'))
           .catch(() => showToast('名前の変更に失敗しました'));
       },
@@ -1116,7 +1227,7 @@ export default function App() {
 
   // 複製: ファイル名を設定するポップアップ（デフォルト「（元ファイル名）のコピー」）
   const requestDuplicate = (source: PlotEntry) => {
-    const maxLength = entryNameMaxLength(source.category);
+    const maxLength = entryNameMaxLength(source.category, source);
     openPrompt({
       title: '複製',
       label: 'ファイル名',
@@ -1594,6 +1705,36 @@ export default function App() {
           }}
         />
       )}
+      {copyToPlotTarget && (
+        <Modal title="複製先のプロットを選択" onClose={() => setCopyToPlotTarget(null)}>
+          <div className="move-list">
+            {entries
+              .filter((e) => e.category === 'PLOT' && !isCharacterFile(e))
+              .map((plot) => (
+                <button
+                  key={plot.id}
+                  type="button"
+                  className="move-row"
+                  onClick={() => void handleCopyCharacterToPlot(copyToPlotTarget, plot)}
+                >
+                  <IconDoc size={19} className="folder-icon" />
+                  <span>{plot.title}</span>
+                  <span className="hint">
+                    キャラクター{plot.characters.length}/10
+                  </span>
+                </button>
+              ))}
+            {entries.every((e) => e.category !== 'PLOT' || isCharacterFile(e)) && (
+              <p className="hint">複製先のプロットがまだありません。</p>
+            )}
+          </div>
+          <div className="modal-actions">
+            <button type="button" onClick={() => setCopyToPlotTarget(null)}>
+              キャンセル
+            </button>
+          </div>
+        </Modal>
+      )}
       {moveTarget && (
         <Modal title="移動先を選択" onClose={() => setMoveTarget(null)}>
           <div className="move-list">
@@ -2044,13 +2185,32 @@ export default function App() {
           else setSelectedId(entry.id);
         }}
       >
-        <span className="entry-title">{entry.title}</span>
-        <span className="entry-preview">
-          {cardPreviewLine(entry)}
-          {searching && entry.folderId
-            ? ` / ${folders.find((f) => f.id === entry.folderId)?.name ?? ''}`
-            : ''}
-        </span>
+        {isCharacterFile(entry) ? (
+          <span className="character-file-main">
+            <span className="character-file-icon" aria-hidden="true">
+              <IconPerson size={22} />
+            </span>
+            <span className="entry-texts">
+              <span className="entry-title">{entry.title}</span>
+              <span className="entry-preview">
+                {cardPreviewLine(entry)}
+                {searching && entry.folderId
+                  ? ` / ${folders.find((f) => f.id === entry.folderId)?.name ?? ''}`
+                  : ''}
+              </span>
+            </span>
+          </span>
+        ) : (
+          <>
+            <span className="entry-title">{entry.title}</span>
+            <span className="entry-preview">
+              {cardPreviewLine(entry)}
+              {searching && entry.folderId
+                ? ` / ${folders.find((f) => f.id === entry.folderId)?.name ?? ''}`
+                : ''}
+            </span>
+          </>
+        )}
       </button>
       {!selectMode && (
         <div className="card-menu-wrap">
@@ -2075,6 +2235,18 @@ export default function App() {
                 onClick={() => setOpenMenuId(null)}
               />
               <div className="card-menu" role="menu">
+                {isCharacterFile(entry) && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setOpenMenuId(null);
+                      setCopyToPlotTarget(entry);
+                    }}
+                  >
+                    <IconDoc size={18} /> プロットに複製
+                  </button>
+                )}
                 <button
                   type="button"
                   role="menuitem"
@@ -2507,6 +2679,18 @@ export default function App() {
                     >
                       <IconFolder size={18} /> フォルダを作成
                     </button>
+                    {category === 'PLOT' && (
+                      <button
+                        type="button"
+                        className="fab-action"
+                        onClick={() => {
+                          setFabOpen(false);
+                          void handleCreateCharacterFile();
+                        }}
+                      >
+                        <IconPerson size={18} /> キャラを追加
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="fab-action fab-action-primary"

@@ -27,6 +27,8 @@ import {
   blankIntroCharacter,
   blankTalkProfile,
   categoryFromName,
+  characterFileCharacter,
+  isCharacterFile,
   emptyEntry,
   isValidDocId,
   newCharacterId,
@@ -167,6 +169,10 @@ function lorebookHeaderTitle(item: PlotEntry['lorebookItems'][number]): string {
 }
 
 export function entryToExportText(entry: PlotEntry): string {
+  // キャラクターファイルはキャラ単体TXTとして書き出す
+  if (isCharacterFile(entry)) {
+    return characterToExportText(characterFileCharacter(entry));
+  }
   const lines: string[] = [];
   if (entry.category === 'PLOT') {
     lines.push(`【題名】${entry.title}`);
@@ -524,6 +530,10 @@ function messagesToSingleJson(
 }
 
 export function exportEntryJson(entry: PlotEntry): string {
+  // キャラクターファイルはキャラ単体JSONとして書き出す
+  if (isCharacterFile(entry)) {
+    return exportCharacterJson(characterFileCharacter(entry));
+  }
   const charIdxById = new Map<string, number>();
   entry.introCharacters.forEach((ic, idx) => charIdxById.set(ic.id, idx));
   const root = {
@@ -909,6 +919,26 @@ export function parseCharacterImport(rawText: string): PlotCharacter[] | null {
       return null;
     }
     if (!obj) return null;
+    return charactersFromJson(obj);
+  }
+  return parseCharacterText(rawText);
+}
+
+/**
+ * キャラ単体ファイル（plotNoteCharacterVersion JSON／キャラ単体TXT）だけを
+ * 読み取る。エントリー全体JSON・全体バックアップは対象外（null）。
+ * 一覧のインポートでキャラクターファイルとして取り込む判定に使う。
+ */
+export function parseCharacterFileImport(rawText: string): PlotCharacter[] | null {
+  const trimmed = rawText.trimStart();
+  if (trimmed.startsWith('{')) {
+    let obj: Obj | null;
+    try {
+      obj = asObj(JSON.parse(trimmed));
+    } catch {
+      return null;
+    }
+    if (!obj || !('plotNoteCharacterVersion' in obj)) return null;
     return charactersFromJson(obj);
   }
   return parseCharacterText(rawText);
